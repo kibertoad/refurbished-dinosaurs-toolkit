@@ -32,6 +32,7 @@ Run these and stop on the first failure:
 - `"$DISC_ARCHIVER" tools` lists redumper and at least one drive. Use `DISC_DRIVE` if set. Otherwise, if exactly one drive is listed, use it and say which; if there are several or none, ask.
 - The DAT exists. If it doesn't, or it is more than a couple of months old, ask the user to download it from https://redump.org/downloads/ (IBM PC: https://redump.org/datfile/pc/). Don't download it yourself; the archiver's convention is that the user fetches DATs.
 - `aws --version` works (needed for files over 300 MB).
+- cf can create the short-lived upload token (step 5), which files over 300 MB need; a CD's `.scram` is often that big. `cf auth whoami` lists `account_api_tokens:create` under `scopes`. If it doesn't, ask the user to run `cf auth login --force` in a separate terminal and to keep the account API token and R2 permissions on the approval page, then check again. Don't add `--scopes`: it replaces the default permissions, R2 access included. When `CLOUDFLARE_API_TOKEN` is set, cf uses that token instead of the login, so check that `cf accounts tokens list` works for the bucket's account. That shows the token can list tokens; only the upload shows whether it can create them.
 - The disc is in the drive: the drive's root lists files. If it doesn't, ask the user to insert it.
 
 ## 2. Check it is a pressed disc
@@ -118,7 +119,7 @@ Add `--dry-run` first if anything about the folder looks unusual. What the scrip
 4. Skips objects whose remote etag already matches, so rerunning resumes a failed upload.
 5. Verifies every uploaded file against the bucket listing (size, etag, storage class) and lists any extra keys under the folder.
 
-Exit codes: 0 everything uploaded and verified; 4 raw rip uploaded and verified, bincue-split held back; 5 the source is a CD-R/RW and nothing was uploaded (go back to "Check the rip for a CD-R"); 1 failure. On 1, rerun once; if it fails again, report the error. If a run dies between minting and deleting a token, delete it by hand: `cf accounts tokens list`, then `cf accounts tokens delete <id> -f` for any `golden-disc-upload-*` token.
+Exit codes: 0 everything uploaded and verified; 4 raw rip uploaded and verified, bincue-split held back; 5 the source is a CD-R/RW and nothing was uploaded (go back to "Check the rip for a CD-R"); 1 failure. On 1, rerun once; if it fails again, report the error. The exception is a 403 with code 9109 from `cf accounts tokens create`: cf may not create tokens on that account, and a rerun fails the same way. Check the account and the permission as in step 1 and have the user log in again if it is missing, then rerun; files already uploaded are skipped. Don't use wrangler's login, which can't create tokens, and don't ask the user for a token or key made in the dashboard. If a run dies between minting and deleting a token, delete it by hand: `cf accounts tokens list`, then `cf accounts tokens delete <id> -f` for any `golden-disc-upload-*` token.
 
 `r2_disc.py gate "<folder>"` runs only the gate. `verify "<folder>" [--with-bincue]` only the check against the bucket.
 

@@ -53,6 +53,14 @@ PART = 8 * 1024 * 1024  # aws s3 cp's default multipart chunk
 R2_STORAGE_WRITE = "bf7481a1826f439697cb59a20b22293e"  # account scoped
 R2_BUCKET_ITEM_READ = "6a018a9f2fc74eb6b293b0c548f38b39"  # bucket scoped
 R2_BUCKET_ITEM_WRITE = "2efd5506f9c8494dacb1fa10a3e7d5b6"  # bucket scoped
+# Shown when Cloudflare refuses to create the upload token (403, code 9109).
+TOKEN_HINT = """
+cf may not create API tokens on this account. Check R2_ACCOUNT_ID, then:
+- With a cf login: `cf auth whoami` must list account_api_tokens:create. If it doesn't, run
+  `cf auth login --force` (no --scopes: it replaces the default permissions, R2 access included).
+- With CLOUDFLARE_API_TOKEN set: cf uses that token instead of the login. It needs permission to
+  edit account API tokens, or unset it to use the login.
+Then run the upload again; files already uploaded are skipped."""
 EXIT_MANUAL = 4
 EXIT_RECORDABLE = 5
 
@@ -71,7 +79,9 @@ def cf(*args: str, capture: bool = True) -> str:
         # cf is a .cmd shim on Windows, which CreateProcess does not find by bare name.
         done = subprocess.run([shutil.which("cf") or "cf", *args], cwd=cwd, env=env, capture_output=capture, text=True, encoding="utf-8")
     if done.returncode != 0:
-        raise SystemExit(f"cf {args[0]} {args[1] if len(args) > 1 else ''} failed: {(done.stderr or '').strip()[:2000]}")
+        error = (done.stderr or "").strip()
+        hint = TOKEN_HINT if args[:3] == ("accounts", "tokens", "create") and "9109" in error else ""
+        raise SystemExit(f"cf {args[0]} {args[1] if len(args) > 1 else ''} failed: {error[:2000]}{hint}")
     return done.stdout or ""
 
 
