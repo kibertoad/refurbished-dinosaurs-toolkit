@@ -20,7 +20,7 @@ Read these from the environment. When one is unset, ask the user rather than gue
 | `DISC_ARCHIVER` | The disc-archiver executable (`packages/disc-archiver` of this repository) | `disc-archiver` on PATH |
 | `REDUMP_DAT` | The Redump DAT for the disc's system (IBM PC for PC games) | none |
 | `DISC_DRIVE` | The optical drive (`E:` on Windows, `/dev/sr0` on Linux) | the only drive `disc-archiver tools` lists |
-| `R2_ACCOUNT_ID` | Cloudflare account holding the bucket | the only account `cf accounts list` shows |
+| `R2_ACCOUNT_ID` | Cloudflare account holding the bucket. When the cf login sees several accounts, also export `CLOUDFLARE_ACCOUNT_ID="$R2_ACCOUNT_ID"` in every Bash call that runs `cf` directly; `r2_disc.py` sets it for its own cf calls | the only account `cf accounts list` shows |
 | `GOLDEN_DISCS_BUCKET` | R2 bucket | `golden-reference-disks` |
 
 The upload script is `scripts/r2_disc.py` next to this file. It reads the same variables.
@@ -59,7 +59,7 @@ Skip what the user already gave. Otherwise use the rest of the step 2 output. Be
 
 Then check the name is free (for a CD-R, only the local folder matters). Run cf from the scratchpad, since it drops a `.cloudflare/` folder in its working directory:
 
-- `cf r2 buckets objects list --bucket-name "$GOLDEN_DISCS_BUCKET" --prefix "<Name (Year)>/"` returns `[]`, and `"$GOLDEN_DISCS_ROOT/<Name (Year)>"` doesn't exist. If either does, stop and ask before touching it: it may be the same disc ripped before, or another edition that needs region/languages in its name.
+- `cf r2 objects list --bucket-name "$GOLDEN_DISCS_BUCKET" --prefix "<Name (Year)>/"` returns `[]`, and `"$GOLDEN_DISCS_ROOT/<Name (Year)>"` doesn't exist. If either does, stop and ask before touching it: it may be the same disc ripped before, or another edition that needs region/languages in its name.
 
 Tell the user the name you settled on and the evidence for each part (one line each) and carry on without waiting for an answer. Record it in `rip-manifest.json` after the rip, under `source.handFilled.identification`: the folder name, and for the title, year and disc number which file or field each came from.
 
@@ -114,7 +114,7 @@ Add `--dry-run` first if anything about the folder looks unusual. What the scrip
 
 1. Gate: runs `disc-archiver check --input bincue-split/<Name>.cue --dat <DAT>` on the files as they are now on disk. bincue-split counts as a known good rip only when the status is `matched`: every track file and the cue sheet equal one Redump entry's by size, CRC32, MD5 and SHA-1, the entry lists nothing else, and every .bin/.cue in the folder was compared. The archiver counts the cue sheet as equal when it differs from the entry's only in its FILE names (it names files after `--name`, Redump after its entry), its line endings, all-zero `ISRC 000000000000` lines (a track without an ISRC, which some drives report as zeros; Redump's cue sheets leave them out) or an all-zero `CATALOG 0000000000000` line (a disc with no media catalog number, which some drives report as zeros and others not at all), and lists those under `cueSheetChanges`. `partial`, `notListed` and `mismatched` fail the gate. This needs a disc-archiver that reports `cueSheetChanges`; an older one gives `partial` for every rip saved under its own names.
 2. Uploads `rip-manifest.json`, `PERSONAL-ARCHIVE-ONLY.txt` and `archival/` always, plus all of `bincue-split/` when the gate passed. Storage class InfrequentAccess; content types `application/json` for the manifest, `text/plain` for .txt, `application/octet-stream` for everything else.
-3. Files up to 300 MB go through `cf r2 buckets objects upload` (it answers 413 above that). Bigger ones (`.scram`, large data tracks) go through R2's S3 API: the script mints a short-lived account token with `cf accounts tokens create` (4 hour expiry; "Workers R2 Storage Write" on the account plus "Bucket Item Read" and "Write" on the bucket, since account scope alone gets Unauthorized from S3), waits until S3 accepts it, runs `aws s3 cp --storage-class STANDARD_IA`, then deletes the token even when an upload fails. Never print or log the token value.
+3. Files up to 300 MB go through `cf r2 objects put` (it answers 413 above that). Bigger ones (`.scram`, large data tracks) go through R2's S3 API: the script mints a short-lived account token with `cf accounts tokens create` (4 hour expiry; "Workers R2 Storage Write" on the account plus "Bucket Item Read" and "Write" on the bucket, since account scope alone gets Unauthorized from S3), waits until S3 accepts it, runs `aws s3 cp --storage-class STANDARD_IA`, then deletes the token even when an upload fails. Never print or log the token value.
 4. Skips objects whose remote etag already matches, so rerunning resumes a failed upload.
 5. Verifies every uploaded file against the bucket listing (size, etag, storage class) and lists any extra keys under the folder.
 
@@ -144,9 +144,9 @@ If there are no historical rips, the other ways to settle it are a second dump o
 The bucket root `README.md` has a Discs table with one row per disc. In the scratchpad, fetch it, add the row, put it back:
 
 ```sh
-cf r2 buckets objects get README.md --bucket-name "$GOLDEN_DISCS_BUCKET" > README.md
+cf r2 objects get README.md --bucket-name "$GOLDEN_DISCS_BUCKET" > README.md
 # edit
-cf r2 buckets objects upload README.md --bucket-name "$GOLDEN_DISCS_BUCKET" --file README.md --content-type text/markdown --cf-r2-storage-class InfrequentAccess -q
+cf r2 objects put README.md --bucket-name "$GOLDEN_DISCS_BUCKET" --file README.md --content-type text/markdown --cf-r2-storage-class InfrequentAccess -q
 ```
 
 Row columns: Folder, Edition (region, publisher/catalogue, track layout), Redump (`Matches: SHA-1 <data track sha1>, write offset, errors` or `Not listed. Nearest: ...`), Notes (protection, errors, anything done by hand, ring codes if read). For a cured image, say in Notes what was patched and from what, and point at the patch note. For a held-back image, say in Notes: "`bincue-split/` not uploaded: no exact Redump match, awaiting manual validation."

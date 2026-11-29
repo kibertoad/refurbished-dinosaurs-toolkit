@@ -17,13 +17,13 @@ and nothing overrides that. The disc counts as recordable when redumper saved an
 (archival/*.atip; pressed discs have none) or the manifest records it under
 source.handFilled.recordableMedia.
 
-Files up to 300 MB go through `cf r2 buckets objects upload`. Bigger ones go through R2's S3 API with
+Files up to 300 MB go through `cf r2 objects put`. Bigger ones go through R2's S3 API with
 `aws s3 cp`, using an account token minted for the run with a 4 hour expiry and deleted when the
 run ends. The token value is never printed. Objects whose remote etag already equals the local
 file's are skipped, so a failed run can be resumed by running it again.
 
 Settings come from the environment: R2_ACCOUNT_ID (default: the only account `cf accounts list`
-shows), GOLDEN_DISCS_BUCKET (default golden-reference-disks), DISC_ARCHIVER (default:
+shows; passed to cf as CLOUDFLARE_ACCOUNT_ID), GOLDEN_DISCS_BUCKET (default golden-reference-disks), DISC_ARCHIVER (default:
 disc-archiver on PATH) and REDUMP_DAT (the default for --dat).
 
 Exit codes: 0 done, 1 failed, 4 done but bincue-split/ held back for manual validation, 5 the
@@ -47,7 +47,7 @@ from pathlib import Path
 BUCKET = os.environ.get("GOLDEN_DISCS_BUCKET", "golden-reference-disks")
 DISC_ARCHIVER = os.environ.get("DISC_ARCHIVER") or shutil.which("disc-archiver") or "disc-archiver"
 DEFAULT_DAT = os.environ.get("REDUMP_DAT")
-PUT_CAP = 300 * 1000 * 1000  # cf's objects upload answers 413 above about 300 MB
+PUT_CAP = 300 * 1000 * 1000  # cf's objects put answers 413 above about 300 MB
 PART = 8 * 1024 * 1024  # aws s3 cp's default multipart chunk
 # Permission group ids (cf accounts tokens permission-groups list).
 R2_STORAGE_WRITE = "bf7481a1826f439697cb59a20b22293e"  # account scoped
@@ -62,10 +62,14 @@ def log(line: str) -> None:
 
 
 def cf(*args: str, capture: bool = True) -> str:
+    # cf picks the account from CLOUDFLARE_ACCOUNT_ID when the login sees several.
+    env = dict(os.environ)
+    if account := env.get("R2_ACCOUNT_ID"):
+        env["CLOUDFLARE_ACCOUNT_ID"] = account
     # cf drops a .cloudflare/cache folder in its working directory; keep it out of disc folders.
     with tempfile.TemporaryDirectory() as cwd:
         # cf is a .cmd shim on Windows, which CreateProcess does not find by bare name.
-        done = subprocess.run([shutil.which("cf") or "cf", *args], cwd=cwd, capture_output=capture, text=True, encoding="utf-8")
+        done = subprocess.run([shutil.which("cf") or "cf", *args], cwd=cwd, env=env, capture_output=capture, text=True, encoding="utf-8")
     if done.returncode != 0:
         raise SystemExit(f"cf {args[0]} {args[1] if len(args) > 1 else ''} failed: {(done.stderr or '').strip()[:2000]}")
     return done.stdout or ""
@@ -131,7 +135,7 @@ def key_of(disc: Path, path: Path) -> str:
 
 
 def remote_objects(prefix: str) -> dict[str, dict]:
-    out = json.loads(cf("r2", "buckets", "objects", "list", "--bucket-name", BUCKET, "--prefix", prefix, "--per-page", "1000") or "[]")
+    out = json.loads(cf("r2", "objects", "list", "--bucket-name", BUCKET, "--prefix", prefix, "--per-page", "1000") or "[]")
     if isinstance(out, dict):
         out = out.get("result", out.get("objects", []))
     return {o["key"]: o for o in out}
@@ -270,7 +274,7 @@ def upload(disc: Path, files: list[Path], dry_run: bool) -> None:
         key = key_of(disc, path)
         log(f"put {key} ({path.stat().st_size:,} bytes)")
         if not dry_run:
-            cf("r2", "buckets", "objects", "upload", key, "--bucket-name", BUCKET, "--file", str(path),
+            cf("r2", "objects", "put", key, "--bucket-name", BUCKET, "--file", str(path),
                "--cf-r2-storage-class", "InfrequentAccess", "--content-type", content_type(path), "-q")
     if not big:
         return
