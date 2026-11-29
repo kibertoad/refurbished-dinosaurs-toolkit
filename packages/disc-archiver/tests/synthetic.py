@@ -364,9 +364,9 @@ def redumper_log(
     extra_lines: tuple[str, ...] = (),
     warning: str | None = None,
 ) -> str:
-    """One run of a redumper b775 log, in the format its ``disc`` command writes.
+    """One run of a redumper log, in the format its ``disc`` command writes.
 
-    The lines follow b775's ``logger.ixx``, ``redumper.ixx``, ``drive.ixx``, ``drive/detect.ixx``,
+    The lines follow redumper's ``logger.ixx``, ``redumper.ixx``, ``drive.ixx``, ``drive/detect.ixx``,
     ``cd/toc.ixx``, ``cd/cd_dump.ixx`` and ``cd/cd_split.ixx``. The drive is a stand-in, not a real
     model. ``detected_order`` adds the ``drive::detect`` line that ``--auto-detect`` writes, ``dumped``
     the dump's error totals, ``write_offset`` split's disc write offset, ``data_error_sectors`` split
@@ -431,9 +431,9 @@ def redumper_analysis_steps(
     securom: str | None = "unknown",
     securom_entries: tuple[str, ...] | None = None,
 ) -> list[str]:
-    """The protection, split, hash and info steps of a redumper b775 disc run, after its dump.
+    """The protection, split, hash and info steps of a redumper disc run, after its dump.
 
-    The lines follow b775's ``cd/protection.ixx``, ``cd/cd_split.ixx``, ``cd/cd_common.ixx``,
+    The lines follow redumper's ``cd/protection.ixx``, ``cd/cd_split.ixx``, ``cd/cd_common.ixx``,
     ``info.ixx``, ``systems/s_cdrom.ixx`` and ``systems/securom.ixx``, with made-up values.
     ``protection`` is one protection or several; ``offsets`` the offset configuration's records as
     (position, header LBA, count, offset); ``info`` adds the hash and info steps; ``securom`` the
