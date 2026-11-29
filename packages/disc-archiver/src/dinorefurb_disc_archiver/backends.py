@@ -283,7 +283,7 @@ def _log_outcome(log: Log, result: str, facts: dataerrors.Facts, protection: dic
     )
 
 
-# redumper b767 logs the drive's settings as "  configuration: <type> (read offset: +6, ...)"
+# redumper logs the drive's settings as "  configuration: <type> (read offset: +6, ...)"
 # (``drive_config_string`` in ``drive.ixx``), and, before that, warns when its database has no
 # read offset for the drive, in which case it reads with offset 0 (``drive_get_config``).
 _REDUMPER_CONFIGURATION = re.compile(r"^\s*configuration: .*\(read offset: ([+-]?\d+),", re.MULTILINE)
@@ -309,7 +309,7 @@ def redumper_read_offset(log_text: str, extra: Sequence[str] = ()) -> tuple[bool
     return True, int(last.group(1))
 
 
-# redumper b767 logs its command line after the program name; a refine run's starts with "refine".
+# redumper logs its command line after the program name; a refine run's starts with "refine".
 _REDUMPER_REFINE_RUN = re.compile(r"^arguments: refine\b", re.MULTILINE)
 _REDUMPER_INQUIRY = re.compile(r"^\s*inquiry: (.+?) - (.+?) \(revision level: (.*?), vendor specific: ", re.MULTILINE)
 _REDUMPER_CONFIGURATION_FIELDS = re.compile(
@@ -337,7 +337,7 @@ _REDUMPER_ARGUMENTS = re.compile(r"^arguments: (.*)$", re.MULTILINE)
 _REDUMPER_LBA_LIMIT = re.compile(r"--lba-(start|end)(?:=|\s+)(-?\d+)")
 
 SECTOR_ORDERS = ("DATA_C2_SUB", "DATA_SUB_C2", "DATA_SUB", "DATA_C2")
-"""The sector orders redumper b767 accepts for ``--drive-sector-order``, generic default first."""
+"""The sector orders redumper accepts for ``--drive-sector-order``, generic default first."""
 
 # A dump read in the drive's own sector order has a valid subchannel Q in nearly every sector:
 # a pressed disc rarely fails more than a few percent, even when scratched. A drive whose data,
@@ -742,7 +742,7 @@ def _cdrdao(drive: str, directory: Path, name: str, log: Log, extra: Sequence[st
     return directory / f"{name}.cue"
 
 
-# redumper b767 throws "unable to open drive (<path>, SYSTEM: <error>)" when it cannot open the
+# redumper throws "unable to open drive (<path>, SYSTEM: <error>)" when it cannot open the
 # drive (``scsi/sptd.ixx``), which its log records as an error line.
 _REDUMPER_DRIVE_NOT_OPENED = "unable to open drive"
 

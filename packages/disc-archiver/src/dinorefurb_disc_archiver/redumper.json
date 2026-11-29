@@ -1,18 +1,18 @@
 {
   "comment": "The redumper release the archiver downloads when redumper is not installed. Update tag and every platform's SHA-256 together; a download is used only when its SHA-256 matches, and the pin does not load while a platform has none.",
-  "tag": "b767",
+  "tag": "b775",
   "asset": "redumper-{tag}-{platform}.zip",
   "downloadUrl": "https://github.com/superg/redumper/releases/download/{tag}/{asset}",
   "source": "https://github.com/superg/redumper/tree/{tag}",
   "licenseUrl": "https://raw.githubusercontent.com/superg/redumper/{tag}/LICENSE",
   "sha256": {
-    "windows-x64": "90c195fdc95323ff49c40c9902d90fb00b3ec63345d03a75b1bbc9dbac79b20f",
-    "windows-x86": "496e333014462d74a737acc052f4f6113d94f71862a87722fe196bb71e98150c",
-    "windows-arm64": "00957705218c279ddea915f8ada14f6db40c47217c3b132903501d2fb456e56f",
-    "linux-x64": "6ebb1d4f4f6099d3919f3be5fcfdde15bd60256a6cdcc8d405a92abaab5fc8df",
-    "linux-x86": "1c89836fe0d4f6238575393a3f2c1723fbdf4958cb61b7c18cb50d10bff937a2",
-    "linux-arm64": "e13725aa9009e6399470c407fb56e5f36e0cc8967e62eae69222e4d9ce684166",
-    "macos-x64": "603b83c5b4018d9a2f523043749bdbda4a1caabf3aaab8f5d81aafe7a5e25ceb",
-    "macos-arm64": "89641d87475fbceba8bdeab8eabb4e620bdcec14cc1ccc1f7ddc9067bf6748cc"
+    "windows-x64": "983a2301195cd7172116d2dfe8b371cca5dbabede0a0634c491311f4a2cf3455",
+    "windows-x86": "229e3271817d6086cfcd2dca84c1ab58de6d3e32401c18458e742b5e9eee231f",
+    "windows-arm64": "162fbabc5705294228fa724045174ceb0ab7a4a559fe68d98a9d24aa86550052",
+    "linux-x64": "6ebabafac5cf08b9007631af64aadd82818ae5c582fdb3fe6a1506bc42333904",
+    "linux-x86": "6aa8a4fba20cf4666b44965f7627c5246f9718d645de9fe66e8cf875d42a8be8",
+    "linux-arm64": "8c920e2d1732ce38802cf9af38bfe9c9f6bb668c3f40a8b61cb26203a04519dd",
+    "macos-x64": "a4c049c9fc76a83625552db46f93a392abbc42a7759dddd5512c627f55c1259a",
+    "macos-arm64": "07a26fec19cfd2bd38f4b930cb893699113e884984b059ea1207f917dd719000"
   }
 }
