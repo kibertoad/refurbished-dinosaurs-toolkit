@@ -1,0 +1,115 @@
+namespace RefurbishedDinosaurs.LiftChecker;
+
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+/// <summary>One executable the lift covers, read from a JSON file the restoration keeps.</summary>
+internal sealed class LiftConfig {
+    /// <summary>The build ID, such as BLD-CD-DE-1.0.</summary>
+    public required string Build { get; init; }
+
+    /// <summary>The inventory's path under coverage/&lt;build&gt;/ without .tsv, such as @CD/MAIN.EXE.</summary>
+    public required string InventoryFile { get; init; }
+
+    /// <summary>The SHA-256 of <see cref="StartProgram"/>, in lower-case hex; the run refuses any other file.</summary>
+    public required string Sha256 { get; init; }
+
+    /// <summary>The segment the inventory's MZ notation loads the image at (Ghidra's default is 1000).</summary>
+    public required string InventoryLoadSegment { get; init; }
+
+    /// <summary>How the run's C: folder is made.</summary>
+    public required DriveLayout DriveC { get; init; }
+
+    /// <summary>The program to start, relative to the C: folder.</summary>
+    public required string StartProgram { get; init; }
+
+    /// <summary>Spice86 options added to the ones the tool always gives.</summary>
+    public string[] Spice86Arguments { get; init; } = [];
+
+    /// <summary>Emulated cycles per emulated second; Spice86's cycle clock makes the run repeatable.</summary>
+    public long InstructionTimeScale { get; init; } = 20_000_000;
+
+    /// <summary>The emulated clock's start, so the dates the program reads repeat too.</summary>
+    public string ClockStartTime { get; init; } = "1995-06-01T12:00:00Z";
+
+    /// <summary>The record run ends at this cycle.</summary>
+    public required long StopAfterCycles { get; init; }
+
+    /// <summary>Cases kept per function.</summary>
+    public int CasesPerFunction { get; init; } = 8;
+
+    /// <summary>The input script, by cycle.</summary>
+    public InputStep[] Input { get; init; } = [];
+
+    /// <summary>
+    /// Emulated CPU cycles (one per instruction, a REP string instruction counting once) the check
+    /// runs one copy for before it counts the case as not returning. Required, so a case's outcome
+    /// depends on the config and never on the host's speed.
+    /// </summary>
+    public required long CycleLimitPerCase { get; init; }
+
+    /// <summary>Where the value of <see cref="CycleLimitPerCase"/> comes from: a measurement, or why there is none yet.</summary>
+    public required string CycleLimitPerCaseBasis { get; init; }
+
+    public static LiftConfig Load(string path) {
+        string text = File.ReadAllText(path);
+        return JsonSerializer.Deserialize<LiftConfig>(text, Json.Options)
+            ?? throw new InvalidDataException($"{path} is empty");
+    }
+
+    public ushort InventorySegment => Convert.ToUInt16(InventoryLoadSegment, 16);
+
+    /// <summary>The file name the cases, reports and generated code of this file go under.</summary>
+    public string FileKey => InventoryFile.Replace('/', '_').Replace('@', '_');
+}
+
+internal sealed class DriveLayout {
+    /// <summary>Folders of this GAME_DIR directory are copied to C:, except <see cref="SkipFolders"/>.</summary>
+    public required string FoldersFrom { get; init; }
+
+    public string[] SkipFolders { get; init; } = [];
+
+    /// <summary>Single files copied to C:, source relative to GAME_DIR.</summary>
+    public FileCopy[] Files { get; init; } = [];
+
+    /// <summary>Where the installation folder (given with --installed) goes on C:.</summary>
+    public required string InstallationTo { get; init; }
+
+    /// <summary>Files copied from inside the installation folder, source relative to it.</summary>
+    public FileCopy[] InstallationFiles { get; init; } = [];
+}
+
+internal sealed class FileCopy {
+    public required string From { get; init; }
+    public required string To { get; init; }
+}
+
+/// <summary>One input event at a cycle. Exactly one of the event fields is set.</summary>
+internal sealed class InputStep {
+    public required long Cycle { get; init; }
+
+    /// <summary>A Spice86 PcKeyboardKey name, pressed or released as <see cref="Pressed"/> says.</summary>
+    public string? Key { get; init; }
+
+    /// <summary>A mouse position as a share of the screen, x then y.</summary>
+    public double[]? MouseMove { get; init; }
+
+    /// <summary>Left, Right or Middle, pressed or released as <see cref="Pressed"/> says.</summary>
+    public string? MouseButton { get; init; }
+
+    public bool Pressed { get; init; }
+
+    /// <summary>A name for a frame saved at this cycle (record --frames only).</summary>
+    public string? Frame { get; init; }
+}
+
+internal static class Json {
+    public static readonly JsonSerializerOptions Options = new() {
+        // Revisions such as "1.0.0+abc" stay readable in the reports.
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        WriteIndented = true,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+        ReadCommentHandling = JsonCommentHandling.Skip,
+    };
+}

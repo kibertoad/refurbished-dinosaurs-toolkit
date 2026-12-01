@@ -18,6 +18,7 @@ versions and keep no copies. See [the architecture](docs/architecture.md).
 | [`RefurbishedDinosaurs.Core`, `RefurbishedDinosaurs.LegacyFormats`](packages/dotnet) | NuGet | Runtime asset installation, presentation primitives and bounded legacy readers. |
 | [`RefurbishedDinosaurs.Media.Smacker`, `.Avi`, `.Fli`, `.Playback`, `.Audio`](packages/dotnet) | NuGet | Independent managed movie codecs, host-driven playback and audio buffer/lifetime helpers. |
 | [`dinorefurb-dosbox-session`](packages/dosbox-session) | PyPI | Owned rust-dos debugger sessions for research tooling, on the pinned rust-dos v1.9.2: the emulator process, rust-dos's machine-wide run lock in one folder for the machine, private drives, muted host audio, session records, request IDs, operation observation, guarded writes to stopped guest memory against a caller's field contract, strict-match save states and checkpoints that later runs start from, and an event log checked against the caller's event schemas and versioned outcome contract. Windows only. |
+| [`RefurbishedDinosaurs.LiftChecker`](packages/lift-checker) | NuGet | A .NET tool (`dinorefurb-lift`) that records cases from a run of a real-mode DOS program in Spice86, checks the C# Spice86 generates against the program's own code on them, and writes the lift states into the function inventory. Bundles Spice86 at a pinned commit. |
 | [`dinorefurb-disc-archiver`](packages/disc-archiver) | PyPI | Personal archival copies of discs a player owns, in every common image format, through redumper or cdrdao, with a window for players (`disc-archiver`, `disc-archiver-gui`). |
 
 Used in place from this repository:
@@ -50,6 +51,8 @@ python -m pip install -e packages/dosbox-session
 python -B -m unittest discover -s packages/dosbox-session/tests -p 'test*.py'
 dotnet build packages/dotnet/RefurbishedDinosaurs.slnx
 dotnet test --project packages/dotnet/RefurbishedDinosaurs.Core.Tests/RefurbishedDinosaurs.Core.Tests.csproj
+sh packages/lift-checker/checkout-spice86.sh ../spice86-pinned
+dotnet test --project packages/lift-checker/tests/RefurbishedDinosaurs.LiftChecker.Tests.csproj -p:Spice86Root=../spice86-pinned
 ./tools/Verify-Repository.ps1
 ```
 

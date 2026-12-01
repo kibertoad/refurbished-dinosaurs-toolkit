@@ -1,0 +1,303 @@
+namespace RefurbishedDinosaurs.LiftChecker;
+
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+
+using Microsoft.Extensions.Logging.Abstractions;
+
+using Spice86.Core.Emulator.Function;
+using Spice86.Core.Emulator.ReverseEngineer;
+using Spice86.Core.Emulator.VM;
+using Spice86.Shared.Emulator.Memory;
+
+/// <summary>The check of one function over all its cases.</summary>
+internal sealed class FunctionReport {
+    public required string Start { get; init; }
+    public string Method { get; set; } = "";
+    public int Cases { get; set; }
+    public int Agreeing { get; set; }
+    public int Disagreeing { get; set; }
+
+    /// <summary>Cases whose original copy did not return or failed: a harness problem, never a lift result.</summary>
+    public int OriginalFailures { get; set; }
+
+    public int BranchOutcomes { get; set; }
+    public int ReachedOutcomes { get; set; }
+    public List<string> Unreached { get; } = [];
+    public List<string> IndirectJumps { get; } = [];
+    public string? DecodeProblem { get; set; }
+    public string? FirstDifference { get; set; }
+    public string? OriginalFailure { get; set; }
+
+    /// <summary>Cases with differences in the frame region, which are notes.</summary>
+    public int CasesWithNotes { get; set; }
+    public string? FirstNote { get; set; }
+
+    /// <summary>The most cycles either copy of an agreeing case took.</summary>
+    public long LongestAgreeingCopy { get; set; }
+
+    public bool AllAgree => Cases > 0 && Agreeing == Cases;
+    public bool FullyCovered => DecodeProblem is null && IndirectJumps.Count == 0 && ReachedOutcomes == BranchOutcomes;
+}
+
+/// <summary>
+/// Checks each generated function against the original on the recorded cases, and writes the
+/// reports to GAME_DIR/lift/reports/&lt;file&gt;/.
+/// </summary>
+internal sealed class Checker {
+    private readonly LiftConfig _config;
+    private readonly LiftPaths _paths;
+
+    public Checker(LiftConfig config, LiftPaths paths) {
+        _config = config;
+        _paths = paths;
+    }
+
+    public void Run(string installed, string work, string? only) {
+        // The record run's C: folder holds what the game wrote during that run; the check starts
+        // from a new copy instead.
+        string driveC = EmulatorSession.PrepareDriveC(_config, _paths.GameDir, installed, work, "check-c", fresh: true);
+        GeneratedProvenance provenance = Revisions.ReadGenerated(_paths.Generated(_config));
+        Console.WriteLine("compiling the generated code");
+        GeneratedCode code = GeneratedCode.Compile(_paths.Generated(_config));
+        using EmulatorSession session = EmulatorSession.Create(_config, driveC, Path.Join(work, "check-dump"));
+        Machine machine = session.Machine;
+        PortTap tap = PortTap.Install(machine.IoPortDispatcher);
+        CaseRunner runner = new(machine, tap, _config.CycleLimitPerCase,
+            code.Functions.Select(function => (uint)(function.Segment * 16 + function.Offset)).ToHashSet());
+        LiftHost.Current = runner;
+        Dictionary<SegmentedAddress, FunctionInformation> informations = [];
+        object overrides = Activator.CreateInstance(code.OverridesType,
+            informations, machine, NullLogger.Instance, session.Configuration, session.Configuration.ProgramEntryPointSegment)!;
+        CSharpOverrideHelper helper = (CSharpOverrideHelper)overrides;
+        machine.CfgCpu.SignalEntry();
+
+        Inventory inventory = Inventory.Load(_paths.InventoryPath(_config));
+        Dictionary<long, GeneratedFunction> generatedByLinear = [];
+        foreach (GeneratedFunction function in code.Functions) {
+            generatedByLinear[session.Map.ToInventoryLinear(function.Segment, function.Offset)] = function;
+        }
+        List<FunctionReport> reports = [];
+        StringBuilder caseLines = new("function\tcase\tresult\toriginal events\tlifted events\toriginal cycles\tlifted cycles\tfirst difference\tnotes\treplay\theld interrupts\n");
+        foreach (InventoryRow row in inventory.Rows) {
+            if (only is not null && row.Start != only) {
+                continue;
+            }
+            (ushort segment, ushort offset) = row.StartAddress;
+            FunctionReport report = new() { Start = row.Start };
+            if (generatedByLinear.TryGetValue((long)segment * 16 + offset, out GeneratedFunction? generated)) {
+                report.Method = generated.Method;
+            }
+            string caseRoot = Path.Join(_paths.Cases(_config), Inventory.Key(row.Start));
+            string[] caseDirectories = Directory.Exists(caseRoot)
+                ? Directory.GetDirectories(caseRoot).OrderBy(path => int.Parse(Path.GetFileName(path), CultureInfo.InvariantCulture)).ToArray()
+                : [];
+            reports.Add(report);
+            if (generated is null || caseDirectories.Length == 0) {
+                continue;
+            }
+            (ushort runSegment, ushort runOffset) = session.Map.ToRun(segment, offset);
+            Func<int, Action> entry = helper.FunctionInformations[new SegmentedAddress(generated.Segment, generated.Offset)].FunctionOverride
+                ?? throw new InvalidOperationException($"{generated.Method} has no override");
+            HashSet<(ushort, bool)> reached = [];
+            BranchMap? branches = null;
+            foreach (string directory in caseDirectories) {
+                CaseData data = CaseData.Load(directory);
+                byte[] ram = CaseData.LoadRam(directory);
+                if (branches is null) {
+                    // Decode the body from the case's memory, the code as the run had it at the call;
+                    // the machine still holds what the previous copy left.
+                    machine.Memory.WriteRam(ram);
+                    branches = DecodeBranches(runner, row, session.Map);
+                }
+                report.Cases++;
+                CaseOutcome outcome =
+                    CheckCase(runner, machine, data, ram, (runSegment, runOffset), entry, reached,
+                        only is null ? null : Path.Join(_paths.Reports(_config), "trace", Inventory.Key(row.Start), Path.GetFileName(directory)));
+                string difference = outcome.Difference;
+                if (outcome.Notes.Count > 0) {
+                    report.CasesWithNotes++;
+                    report.FirstNote ??= $"case {Path.GetFileName(directory)}: {outcome.Notes[0]}";
+                }
+                if (outcome.Result is "agree" or "agree with notes") {
+                    report.LongestAgreeingCopy = Math.Max(report.LongestAgreeingCopy, Math.Max(outcome.Original.Cycles, outcome.Lifted.Cycles));
+                }
+                switch (outcome.Result) {
+                    case "agree":
+                    case "agree with notes":
+                        report.Agreeing++;
+                        break;
+                    case "original failed":
+                        report.OriginalFailures++;
+                        report.OriginalFailure ??= $"case {Path.GetFileName(directory)}: {difference}";
+                        break;
+                    default:
+                        report.Disagreeing++;
+                        report.FirstDifference ??= $"case {Path.GetFileName(directory)}: {difference}";
+                        break;
+                }
+                caseLines.Append(CultureInfo.InvariantCulture,
+                    $"{row.Start}\t{Path.GetFileName(directory)}\t{outcome.Result}\t{outcome.Original.EventCount}\t{outcome.Lifted.EventCount}\t" +
+                    $"{outcome.Original.Cycles}\t{outcome.Lifted.Cycles}\t{difference}\t{string.Join(" | ", outcome.Notes)}\t{outcome.Replay}\t" +
+                    $"{string.Join(" | ", outcome.Original.HeldInterrupts)}\n");
+            }
+            if (branches is not null) {
+                FillCoverage(report, branches, reached, runSegment, session.Map);
+            }
+            Console.WriteLine($"{row.Start} {report.Method}: {report.Agreeing}/{report.Cases} agree, branches {report.ReachedOutcomes}/{report.BranchOutcomes}"
+                + (report.CasesWithNotes == 0 ? "" : $", {report.CasesWithNotes} with notes")
+                + (report.FirstDifference is null ? "" : $", first difference {report.FirstDifference}"));
+        }
+        WriteReports(reports, caseLines.ToString(), only is not null, provenance);
+    }
+
+    private static BranchMap DecodeBranches(CaseRunner runner, InventoryRow row, AddressMap map) {
+        return BranchMap.Decode(runner.Instructions, row.BodyRanges.Select(range => {
+            (ushort segment, ushort start) = map.ToRun(range.Segment, range.Start);
+            return (segment, start, range.End);
+        }));
+    }
+
+    /// <summary>What one case gave.</summary>
+    private sealed record CaseOutcome(string Result, string Difference, string Replay, CopyResult Original, CopyResult Lifted, List<string> Notes);
+
+    private static CaseOutcome CheckCase(
+        CaseRunner runner, Machine machine, CaseData data, byte[] ram, (ushort, ushort) entry,
+        Func<int, Action> generated, HashSet<(ushort, bool)> reached, string? trace) {
+        string? fileProblem = DosFiles.Apply(machine.Dos.FileManager, data.Files);
+        CopyResult original = runner.RunOriginal(data, ram, entry);
+        // A case whose original copy failed is a harness failure whatever the lifted copy does, and
+        // that copy would run to the same limits, so it is not run.
+        bool originalRan = original.Failure is null && original.UnrecordedReadCount == 0;
+        CopyResult lifted = new();
+        if (originalRan) {
+            fileProblem ??= DosFiles.Apply(machine.Dos.FileManager, data.Files);
+            lifted = runner.RunLifted(data, ram, entry, generated);
+        }
+        if (trace is not null) {
+            Directory.CreateDirectory(Path.GetDirectoryName(trace)!);
+            File.WriteAllLines(trace + ".original.txt", original.Events.Append($"exit {original.Exit} {original.Failure}"));
+            File.WriteAllLines(trace + ".lifted.txt", lifted.Events.Append($"exit {lifted.Exit} {lifted.Failure}"));
+        }
+        string replay = original.Exit is { } exit && original.Failure is null
+            ? Registers.Differences(data.Exit, exit, CaseRunner.FlagMask) is { Count: > 0 } replayDifferences
+                ? "differs from the recording: " + string.Join(", ", replayDifferences)
+                : "as recorded"
+            : "";
+        if (fileProblem is not null) {
+            replay += (replay.Length > 0 ? "; " : "") + fileProblem;
+        }
+        CaseOutcome Outcome(string result, string difference, List<string>? notes = null) =>
+            new(result, difference, replay, original, lifted, notes ?? []);
+        if (original.Failure is not null) {
+            return Outcome("original failed", original.Failure);
+        }
+        if (original.UnrecordedReadCount > 0) {
+            string interrupts = data.InterruptedByHardware
+                ? "; the recorded call ran a hardware interrupt handler, and the check holds hardware interrupt delivery"
+                : "";
+            if (original.HeldInterrupts.Count > 0) {
+                interrupts += "; held: " + string.Join(", ", original.HeldInterrupts);
+            }
+            return Outcome("original failed", $"the original's copy read ports more often than the recorded call ({original.UnrecordedReadCount} reads more){interrupts}");
+        }
+        foreach ((ushort, bool) outcome in original.Branches) {
+            reached.Add(outcome);
+        }
+        if (lifted.Failure is not null) {
+            return Outcome("disagree", "lifted copy failed: " + lifted.Failure);
+        }
+        Comparison comparison = new(data.Entry, Math.Min(original.LowestStack, lifted.LowestStack));
+        bool truncated = original.EventCount > CopyResult.KeptEvents || lifted.EventCount > CopyResult.KeptEvents;
+        if (truncated) {
+            // The kept events stop at the same count in both copies, which can cut a segment of
+            // writes at different places; the writes after the last other event are left to the
+            // comparison of the memory at the end.
+            comparison.CompareEvents(WithoutTrailingWrites(original.Events), WithoutTrailingWrites(lifted.Events));
+            // Frame-region writes are left out of the counts, so a frame difference stays a note as it
+            // does in a copy that kept all its events.
+            if (comparison.Difference is null && (original.TailHash != lifted.TailHash || original.TailOtherEvents != lifted.TailOtherEvents)) {
+                return Outcome("disagree", $"after the first {CopyResult.KeptEvents} events: the interrupts, calls, jumps or port accesses differ (original {original.TailOtherEvents}, lifted {lifted.TailOtherEvents})", comparison.Notes);
+            }
+            if (comparison.Difference is null && original.WritesOutsideFrame != lifted.WritesOutsideFrame) {
+                return Outcome("disagree", $"the original made {original.WritesOutsideFrame} memory writes outside the frame region and the lifted copy {lifted.WritesOutsideFrame}", comparison.Notes);
+            }
+        } else {
+            comparison.CompareEvents(original.Events, lifted.Events);
+        }
+        if (comparison.Difference is null) {
+            comparison.CompareMemory(original.FinalRam!, lifted.FinalRam!, frameOnlyAsNote: truncated);
+        }
+        if (comparison.Difference is { } difference) {
+            return Outcome("disagree", difference, comparison.Notes);
+        }
+        List<string> registers = Registers.Differences(original.Exit!, lifted.Exit!, CaseRunner.FlagMask);
+        if (registers.Count > 0) {
+            return Outcome("disagree", "at return (original/lifted): " + string.Join(", ", registers), comparison.Notes);
+        }
+        if (lifted.UnrecordedReadCount > 0) {
+            return Outcome("disagree", $"the lifted copy read ports more often than the original ({lifted.UnrecordedReadCount} reads more, first {lifted.FirstUnrecordedRead})", comparison.Notes);
+        }
+        return Outcome(comparison.Notes.Count > 0 ? "agree with notes" : "agree", "", comparison.Notes);
+    }
+
+    private static List<string> WithoutTrailingWrites(List<string> events) {
+        int end = events.Count;
+        while (end > 0 && events[end - 1].StartsWith("W ", StringComparison.Ordinal)) {
+            end--;
+        }
+        return events.GetRange(0, end);
+    }
+
+    private static void FillCoverage(FunctionReport report, BranchMap branches, HashSet<(ushort, bool)> reached, ushort runSegment, AddressMap map) {
+        report.DecodeProblem = branches.DecodeProblem;
+        (ushort inventorySegment, _) = map.ToInventory(runSegment, 0);
+        foreach ((ushort offset, bool taken) in branches.Outcomes) {
+            report.BranchOutcomes++;
+            if (reached.Contains((offset, taken))) {
+                report.ReachedOutcomes++;
+            } else {
+                report.Unreached.Add($"{inventorySegment:X4}:{offset:X4}:{(taken ? "taken" : "not-taken")}");
+            }
+        }
+        foreach (ushort offset in branches.IndirectJumps) {
+            report.IndirectJumps.Add($"{inventorySegment:X4}:{offset:X4}");
+        }
+    }
+
+    private void WriteReports(List<FunctionReport> reports, string caseLines, bool partial, GeneratedProvenance provenance) {
+        string directory = _paths.Reports(_config);
+        Directory.CreateDirectory(directory);
+        string suffix = partial ? ".partial" : "";
+        StringBuilder lines = new("start\tmethod\tcases\tagree\tdisagree\toriginal failures\tbranch outcomes\treached\tunreached\tindirect jumps\tdecode problem\tfirst difference\toriginal failure\tcases with notes\tfirst note\tlongest agreeing copy\n");
+        foreach (FunctionReport report in reports) {
+            lines.Append(CultureInfo.InvariantCulture,
+                $"{report.Start}\t{report.Method}\t{report.Cases}\t{report.Agreeing}\t{report.Disagreeing}\t{report.OriginalFailures}\t" +
+                $"{report.BranchOutcomes}\t{report.ReachedOutcomes}\t{string.Join(' ', report.Unreached)}\t{string.Join(' ', report.IndirectJumps)}\t" +
+                $"{report.DecodeProblem}\t{report.FirstDifference}\t{report.OriginalFailure}\t{report.CasesWithNotes}\t{report.FirstNote}\t{report.LongestAgreeingCopy}\n");
+        }
+        File.WriteAllText(Path.Join(directory, $"functions{suffix}.tsv"), lines.ToString());
+        File.WriteAllText(Path.Join(directory, $"cases{suffix}.tsv"), caseLines);
+        List<FunctionReport> checkedFunctions = reports.Where(report => report.Cases > 0).ToList();
+        var summary = new {
+            generator = provenance.Generator,
+            checker = Revisions.Checker,
+            harness = Revisions.Spice86,
+            functions = reports.Count,
+            generated = reports.Count(report => report.Method.Length > 0),
+            withCases = checkedFunctions.Count,
+            cases = checkedFunctions.Sum(report => report.Cases),
+            allCasesAgree = checkedFunctions.Count(report => report.AllAgree),
+            someCaseDisagrees = checkedFunctions.Count(report => report.Disagreeing > 0),
+            originalFailed = checkedFunctions.Count(report => report.OriginalFailures > 0),
+            fullyCovered = checkedFunctions.Count(report => report.FullyCovered),
+            agreeAndFullyCovered = checkedFunctions.Count(report => report.AllAgree && report.FullyCovered),
+            withNotes = checkedFunctions.Count(report => report.CasesWithNotes > 0),
+            longestAgreeingCopy = checkedFunctions.Count == 0 ? 0 : checkedFunctions.Max(report => report.LongestAgreeingCopy),
+        };
+        string json = JsonSerializer.Serialize(summary, Json.Options);
+        File.WriteAllText(Path.Join(directory, $"summary{suffix}.json"), json);
+        Console.WriteLine(json);
+    }
+}

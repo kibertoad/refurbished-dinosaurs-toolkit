@@ -1,0 +1,23 @@
+<Project>
+  <Import Project="Spice86.props" />
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <WarningsNotAsErrors>$(WarningsNotAsErrors);NU1900</WarningsNotAsErrors>
+    <ContinuousIntegrationBuild Condition="'$(CI)' == 'true'">true</ContinuousIntegrationBuild>
+    <!-- Spice86's projects bring their own analyzers and package pins; this package keeps its own warnings. -->
+    <NoWarn>$(NoWarn);NU1608</NoWarn>
+  </PropertyGroup>
+  <!-- The committed version is a placeholder: the release workflow passes -p:Version from the
+       dinorefurb-lift-checker@ tag it creates. -->
+  <PropertyGroup>
+    <Version>0.0.0</Version>
+    <Authors>kibertoad</Authors>
+    <RepositoryUrl>https://github.com/kibertoad/refurbished-dinosaurs-toolkit</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+  </PropertyGroup>
+</Project>
