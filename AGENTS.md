@@ -12,6 +12,7 @@ This repository publishes the shared tooling that clean-room game restorations c
 | `packages/disc-archiver/` | `dinorefurb-disc-archiver` | PyPI | `release:*` label |
 | `packages/dosbox-session/` | `dinorefurb-dosbox-session` | PyPI | `release:*` label |
 | `packages/dotnet/`, `global.json` | `RefurbishedDinosaurs.Core`, `RefurbishedDinosaurs.LegacyFormats`, `RefurbishedDinosaurs.Media.*` | NuGet | `release:*` label |
+| `packages/lift-checker/`, `global.json` | `RefurbishedDinosaurs.LiftChecker` (.NET tool `dinorefurb-lift`, bundles Spice86) | NuGet | `release:*` label |
 | `actions/`, `schemas/`, `tools/`, `docs/` | used in place, pinned by commit | none | none |
 
 ## Rules that apply to every change
@@ -57,6 +58,7 @@ This repository publishes the shared tooling that clean-room game restorations c
 | Reader parsing or preparation | `packages/executable-reader/test/` |
 | Documentation checker rule | `packages/standard-checker/test/standard-checker.test.ts`, with a passing and a failing fixture |
 | .NET API | `packages/dotnet/RefurbishedDinosaurs.Core.Tests/` |
+| Lift checker command, comparison rule, report field or lift state | `packages/lift-checker/tests/`, with the end-to-end tests recording and checking the synthetic program in `SyntheticProgram.cs` where Spice86 takes part, and a refused case |
 | Disc archiver backend, format, profile field or command | `packages/disc-archiver/tests/`, against synthetic discs from `tests/synthetic.py` and stand-in programs, with a refused or unavailable case |
 | rust-dos session lifecycle, lock, drives, records, observation, guarded writes, save states or event log | `packages/dosbox-session/tests/`, against the stand-in rust-dos server, with a refused case; they run on Windows. A change to process, transport or drive handling also runs the README's native procedure before release |
 | Ghidra script | it compiles against Ghidra 12.2, which CI checks (see below); headless runs on real programs stay local |
@@ -79,6 +81,8 @@ Update in the same PR:
 - **Ghidra scripts.** Their row in the catalog in `packages/scientific-method-engine/README.md`.
 - **Disc archiver.** Its README's backend and format tables, and `schemas/disc-profile.schema.json`
   with `profile.py` for a profile field.
+- **Lift checker.** Its README: the commands, the config table, the report columns and what it does
+  not compare. A new Spice86 pin changes only `Spice86.props`, since no document names the commit.
 - **Package READMEs**, for user-visible behaviour: options, exit codes, the exported API.
 - **The migration guide**, when downstream projects have to change something. An engine entry is
   headed `Engine X.Y.Z: ...` with the version the PR's label will release (the latest
@@ -108,6 +112,7 @@ the rest to CI. A red CI run is fixed with a follow-up commit on the same PR.
 | `packages/disc-archiver/` | the archiver test modules covering the change, the same way |
 | `packages/dosbox-session/` | the session test modules covering the change, the same way, on Windows |
 | `packages/dotnet/` | `dotnet build packages/dotnet/RefurbishedDinosaurs.slnx` (it fails on missing XML docs) and the tests of the changed area |
+| `packages/lift-checker/` | `dotnet test --project packages/lift-checker/tests/RefurbishedDinosaurs.LiftChecker.Tests.csproj -p:Spice86Root=<checkout>`, with a checkout from `sh packages/lift-checker/checkout-spice86.sh <dir>` outside the repository |
 | Docs, ADRs, plans, skills | nothing |
 
 Left to CI unless a check above points at them: the full `pnpm test`, `node tools/ci/run-tests.ts`,
@@ -145,7 +150,7 @@ audit refusal without an original program or Ghidra project.
 ## Releases
 
 A PR that changes `packages/scientific-method-engine/`, `packages/disc-archiver/`,
-`packages/dosbox-session/`, `packages/dotnet/` or `global.json` carries exactly one release label. The `Release label` check fails without it. The label sets the next
+`packages/dosbox-session/`, `packages/dotnet/`, `packages/lift-checker/` or `global.json` carries exactly one release label. The `Release label` check fails without it. The label sets the next
 version of every label-released package the PR touches:
 
 | Label | Use when |

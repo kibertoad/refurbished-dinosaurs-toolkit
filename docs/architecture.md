@@ -17,6 +17,7 @@ packages/
                                    RefurbishedDinosaurs.Media.{Smacker,Avi,Fli,Playback,Audio} C#
   disc-archiver/             PyPI  dinorefurb-disc-archiver               Python
   dosbox-session/            PyPI  dinorefurb-dosbox-session              Python
+  lift-checker/              NuGet RefurbishedDinosaurs.LiftChecker       C# (.NET tool)
 actions/    composite GitHub Actions, consumed by commit SHA
 tools/      repository-level scripts (Verify-Repository.ps1, release planning, CI area
             selection and the tools' test run, and lib/ for the changed-file reading both share)
@@ -171,6 +172,27 @@ Owns rust-dos debugger sessions for a restoration's research tooling
 - Windows only.
 
 What a run means stays in the restoration. A restored game never depends on this package.
+
+### RefurbishedDinosaurs.LiftChecker
+
+The lift checker for real-mode DOS programs that Spice86 runs and lifts, as a .NET tool
+(`dinorefurb-lift`).
+
+- `record` runs the program in Spice86 in-process, headless and on Spice86's cycle clock, plays a
+  scripted input by cycle and saves cases at the entries of the inventory's functions; Spice86
+  generates the C# from the same run.
+- `check` runs each case as the original's code and as the function's generated method, with
+  hardware interrupts held, device state restored and port reads replayed, and compares the two
+  copies' events, memory and registers.
+- `inventory` writes the lift states and the generator, checker and harness revisions into the
+  inventory and its provenance file.
+- Builds Spice86 from source at the commit `Spice86.props` pins and carries its assemblies, since
+  no nuget.org release of Spice86 has the features the checker uses
+  ([ADR 0053](decisions/0053-lift-checker-bundles-pinned-spice86.md)).
+
+What a program is (its hash, drive layout and input script) is in a config the restoration keeps;
+cases, generated code and reports stay in its `GAME_DIR`. A restored game never depends on this
+package.
 
 ## The reader-engine contract
 

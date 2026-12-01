@@ -1,0 +1,14 @@
+<Project>
+  <!--
+    The Spice86 the lift checker is built against, runs in-process and packs into its tool package.
+    The checker needs Spice86 features that no nuget.org release of Spice86 has yet (service call
+    events with the check-build generator option, PIC and PIT state capture, the hold on hardware
+    interrupt delivery), so it builds Spice86 from source at this commit
+    (docs/decisions/0053-lift-checker-bundles-pinned-spice86.md).
+    CI clones the repository at the commit; locally, give a checkout of it with -p:Spice86Root.
+  -->
+  <PropertyGroup>
+    <Spice86Repository>https://github.com/OpenRakis/Spice86</Spice86Repository>
+    <Spice86Commit>73c7ae292f01e0d1c9a5e43e1193a066129c772a</Spice86Commit>
+  </PropertyGroup>
+</Project>
