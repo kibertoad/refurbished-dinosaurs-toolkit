@@ -10,7 +10,7 @@ reads tells the disc from a copy. An emulator that models it needs the times of 
 After a dump whose subchannel was read (redumper's ``.subcode``), :func:`scan` finds the zones
 of a data track where the Q frames with a good CRC give another sector's address, and
 :func:`measure` times single-sector READ(10) commands there and in a control window of the same
-size nearby whose Q frames give their own sectors' addresses:
+size, away from every zone, where no Q gives another sector's address:
 
 - runs of the pattern a protection was seen to read (dividebysandwich/rust-dos#3764): from a
   sector ``E``, descending by two in three overlapping groups of four, ``E`` to ``E - 12``;
@@ -43,8 +43,8 @@ from .tools import Log
 
 SIDECAR_SUFFIX = ".qseek.json"
 SIDECAR_VERSION = 1
-# Sectors whose Q gives another address join one zone when at most this many sectors lie
-# between them, so a single sector whose Q is in place or fails its CRC does not split a zone.
+# Sectors whose Q gives another address join one zone when each lies at most this many sectors
+# after the one before, so a few sectors whose Q is in place or fails its CRC do not split a zone.
 MERGE_GAP = 16
 # A zone holds at least this many such sectors. Fewer are what a drive that returns its
 # subchannel out of step leaves, and one or two SecuROM marks.
@@ -155,14 +155,19 @@ def readable(track: Track, first: int, end: int) -> list[int]:
     return found
 
 
-def find_control(disc: Disc, zone_first: int, zone_end: int, length: int, misplaced: Sequence[int]) -> int | None:
+def find_control(
+    disc: Disc, zone_first: int, zone_end: int, length: int, misplaced: Sequence[int], avoid: Sequence[Zone] = ()
+) -> int | None:
     """The first sector of a window of ``length`` sectors inside a data track, from its INDEX 01,
     where no Q gives another sector's address, nearest to the zone and at least
-    ``CONTROL_MARGIN`` sectors from it; None when there is none."""
+    ``CONTROL_MARGIN`` sectors from it and from each zone of ``avoid``; None when there is none."""
     spans = [(t.index1, t.end) for t in disc.data_tracks]
 
     def clean(start: int) -> bool:
         if not any(a <= start and start + length <= b for a, b in spans):
+            return False
+        # A drive seeking into a window beside another zone can land in it and hunt there too.
+        if any(z.first - CONTROL_MARGIN < start + length and start < z.end + CONTROL_MARGIN for z in avoid):
             return False
         return bisect.bisect_left(misplaced, start + length) == bisect.bisect_left(misplaced, start)
 
@@ -180,6 +185,33 @@ def find_control(disc: Disc, zone_first: int, zone_end: int, length: int, mispla
     if after <= limit:
         return after
     return before if before >= 0 else None
+
+
+def timed_zones(disc: Disc, zones: Iterable[Zone]) -> dict[Zone, int]:
+    """The zones :func:`measure` times, at most ``MAXIMUM_ZONES``, the largest first: those of
+    data tracks where more than ``RUN_SPAN`` sectors follow INDEX 01, so a run fits. Each maps to
+    the first sector its reads use, INDEX 01 for a zone that starts in the pregap."""
+    tracks = {t.number: t for t in disc.tracks}
+    chosen: dict[Zone, int] = {}
+    for zone in sorted((z for z in zones if z.data), key=lambda z: (-z.elsewhere, z.first)):
+        first = max(zone.first, tracks[zone.track].index1)
+        if zone.end - first > RUN_SPAN:
+            chosen[zone] = first
+            if len(chosen) == MAXIMUM_ZONES:
+                break
+    return chosen
+
+
+def check_extra(disc: Disc, zones: Iterable[Zone], extra: Iterable[int]) -> None:
+    """:raises DiscError: a sector of ``extra`` is not one a run of a timed zone can start at."""
+    chosen = timed_zones(disc, zones)
+    for sector in sorted(set(extra)):
+        if not any(first + RUN_SPAN <= sector < zone.end for zone, first in chosen.items()):
+            starts = ", ".join(f"{first + RUN_SPAN}-{zone.end - 1}" for zone, first in sorted(chosen.items(), key=lambda i: i[1]))
+            raise DiscError(
+                f"--at {sector} lies in no zone of a data track that is timed (the {MAXIMUM_ZONES} largest), at least "
+                f"{RUN_SPAN} sectors after its start and its track's INDEX 01; runs can start at {starts or 'none'}"
+            )
 
 
 def spread(candidates: Sequence[int], count: int) -> list[int]:
@@ -300,11 +332,12 @@ def measure(
     that hold them. Zones of audio tracks, and further ones, are listed untimed with the reason.
 
     The record's ``status`` is ``measured``, or ``stopped`` with a ``reason`` when the time limit
-    or a row of failed reads ended it early; what was timed is kept either way.
+    or a row of failed reads ended it early; what was timed is kept either way. It is
+    ``unavailable``, with nothing read, when no zone can be timed (see :func:`timed_zones`).
     """
     check_repeats(repeats)
     home = disc.first_data_track().index1
-    chosen = sorted((z for z in zones if z.data), key=lambda z: (-z.elsewhere, z.first))[:MAXIMUM_ZONES]
+    chosen = timed_zones(disc, zones)
     listed: list[dict[str, object]] = []
     planned: list[tuple[int, str, list[tuple[str, int, int]]]] = []
     tracks = {t.number: t for t in disc.tracks}
@@ -314,13 +347,13 @@ def measure(
         if not zone.data:
             entry.update(timed=False, reason="the zone lies in an audio track, and READ(10) reads data sectors")
             continue
-        if zone not in chosen:
-            entry.update(timed=False, reason=f"only the {MAXIMUM_ZONES} largest zones are timed")
-            continue
         track = tracks[zone.track]
         first = max(zone.first, track.index1)
         if zone.end - first <= RUN_SPAN:
             entry.update(timed=False, reason="the zone lies in the track's pregap, or too little of it follows INDEX 01")
+            continue
+        if zone not in chosen:
+            entry.update(timed=False, reason=f"only the {MAXIMUM_ZONES} largest zones are timed")
             continue
         own = window(track, first, zone.end, (s for s in extra if first + RUN_SPAN <= s < zone.end))
         entry.update(timed=True, zoneWindow=own.as_json())
@@ -328,7 +361,7 @@ def measure(
         length = zone.end - first
         start = None
         while start is None and length > RUN_SPAN:
-            start = find_control(disc, first, zone.end, length, misplaced)
+            start = find_control(disc, first, zone.end, length, misplaced, zones)
             if start is None:
                 length //= 2
         if start is None:
@@ -407,9 +440,11 @@ def measure(
         }
     errors = sum(1 for r in reads if r["error"] is not None)
     seconds = round((clock() - started) / 1e9, 1)
-    if reason:
+    if not planned:
+        status, reason = "unavailable", f"no zone of a data track has more than {RUN_SPAN} sectors after INDEX 01"
+    elif reason:
         log(f"Q timing: stopped early: {reason}. The {len(reads)} reads timed are kept.")
-    elif reads:
+    else:
         log(f"Q timing: timed {len(reads)} reads in {seconds} s; {errors} failed.")
     record: dict[str, object] = {
         "status": status,

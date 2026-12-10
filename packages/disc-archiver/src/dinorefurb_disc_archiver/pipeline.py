@@ -17,7 +17,7 @@ import subprocess
 import tempfile
 import time
 import zlib
-from collections.abc import Collection, Iterable, Iterator, Mapping
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from importlib import metadata
@@ -1570,6 +1570,15 @@ def _qseek_zones(disc: Disc) -> tuple[list[qseek.Zone], list[int], str]:
     )
 
 
+def _untimed_reason(disc: Disc, zones: Sequence[qseek.Zone]) -> str | None:
+    """Why no zone can be timed, or None when one can."""
+    if not any(z.data for z in zones):
+        return "every zone lies in an audio track, which READ(10) does not read"
+    if not qseek.timed_zones(disc, zones):
+        return f"no zone of a data track has more than {qseek.RUN_SPAN} sectors after INDEX 01"
+    return None
+
+
 def _no_zones() -> dict[str, object]:
     return {
         "trigger": None,
@@ -1599,9 +1608,10 @@ def measure_qseek(
     if mode == "never":
         log(f"Q timing: {cause}, but --qseek never skips timing reads there.")
         return {"trigger": cause, "status": "skipped", "reason": "--qseek never was given", "zones": listed}
-    if not any(z.data for z in zones):
-        log(f"Q timing: {cause}, all in audio tracks, which READ(10) does not read.")
-        return {"trigger": cause, "status": "unavailable", "reason": "every zone lies in an audio track", "zones": listed}
+    untimed = _untimed_reason(disc, zones)
+    if untimed is not None:
+        log(f"Q timing: {cause}, but {untimed}.")
+        return {"trigger": cause, "status": "unavailable", "reason": untimed, "zones": listed}
     try:
         handle, clock = open_dpm_drive(drive)
     except DpmUnavailable as error:
@@ -1629,16 +1639,16 @@ def measure_qseek_separately(
     the disc beside it. The disc in the drive has to be the dumped one (see
     :func:`check_same_disc`); then it is timed as a rip times it, and ``<name>.qseek.json`` is
     written beside the cue sheet. ``extra`` adds runs of the pattern starting at those sectors,
-    each of which has to lie in a zone of a data track. A measurement stopped early does not
-    replace one that was not.
+    each of which has to be one a run of a timed zone can start at (see ``qseek.check_extra``).
+    A measurement stopped early does not replace one that was not.
 
     Returns the record: ``status`` ``none`` (nothing read, nothing written) when the subchannel
     has no zone.
 
     :raises DifferentDisc: the disc in the drive is another disc.
     :raises DiscError: ``dump`` is not a cue sheet, has no subchannel file read from the disc
-        beside it, an ``extra`` sector lies in no zone, a timing is already beside it and
-        ``replace`` is False, or the drive cannot be used.
+        beside it, an ``extra`` sector is not one a run can start at, no zone can be timed, a
+        timing is already beside it and ``replace`` is False, or the drive cannot be used.
     """
     qseek.check_repeats(repeats)
     if dump.suffix.lower() != ".cue":
@@ -1656,17 +1666,13 @@ def measure_qseek_separately(
             f"{dump.stem}{subchannel.REDUMPER_SUFFIX} or a {subchannel.SUB_SUFFIX} of the same layout"
         )
     zones, misplaced, cause = _qseek_zones(disc)
-    for sector in sorted(extra):
-        if not any(z.data and z.first + qseek.RUN_SPAN <= sector < z.end for z in zones):
-            raise DiscError(
-                f"--at {sector} lies in no zone of a data track, at least {qseek.RUN_SPAN} sectors after its start; the zones "
-                f"are {', '.join(f'{z.first}-{z.end - 1}' for z in zones) or 'none'}"
-            )
+    qseek.check_extra(disc, zones, extra)
     if not zones:
         log("Q timing: no zone of the subchannel has Qs that give other sectors' addresses, so nothing is read.")
         return {**_no_zones(), "file": None}
-    if not any(z.data for z in zones):
-        raise DiscError(f"{cause}, all in audio tracks, which READ(10) does not read")
+    untimed = _untimed_reason(disc, zones)
+    if untimed is not None:
+        raise DiscError(f"{cause}, but {untimed}")
     handle, clock = open_dpm_drive(drive)
     try:
         check = check_same_disc(handle, disc, log, "Q timing")
@@ -1678,7 +1684,7 @@ def measure_qseek_separately(
         "trigger": QSEEK_SEPARATE_TRIGGER,
         **result.record,
         "file": path.name,
-        "separate": {"archiver": package_version(), "sameDisc": check, "at": sorted(extra)},
+        "separate": {"archiver": package_version(), "sameDisc": check, "at": sorted(set(extra))},
     }
     if result.record["status"] != "measured" and _holds_complete_timing(path):
         record["file"] = None

@@ -157,6 +157,34 @@ class ScanTests(unittest.TestCase):
         self.assertEqual(after, 500 + qseek.CONTROL_MARGIN)
         self.assertIsNone(qseek.find_control(disc, 300, 500, 4000, list(range(300, 500))))
 
+    def test_a_control_window_keeps_its_distance_from_every_zone(self) -> None:
+        disc = read_cue(write_dump(self.dir))
+        own = qseek.Zone(1, True, 3000, 3200, 200, ((OFFSET, 200),))
+        other = qseek.Zone(1, True, 1300, 1320, 20, ((-5, 20),))
+        misplaced = [*range(1300, 1320), *range(3000, 3200)]
+        self.assertEqual(qseek.find_control(disc, 3000, 3200, 200, misplaced, [own]), 3000 - qseek.CONTROL_MARGIN - 200)
+        # The window before the zone would lie 480 sectors after the other zone, so the one after
+        # the zone is taken.
+        self.assertEqual(qseek.find_control(disc, 3000, 3200, 200, misplaced, [own, other]), 3200 + qseek.CONTROL_MARGIN)
+
+    def test_only_zones_a_run_fits_in_take_the_places_of_the_timed_ones(self) -> None:
+        disc = read_cue(write_dump(self.dir))
+        large = [qseek.Zone(1, True, 400 + 100 * i, 440 + 100 * i, 40, ((-5, 40),)) for i in range(qseek.MAXIMUM_ZONES)]
+        # More Qs elsewhere than any other, but too short for a run: it is not timed and takes no place.
+        short = qseek.Zone(1, True, 2000, 2010, 99, ((-5, 99),))
+        smallest = qseek.Zone(1, True, 2500, 2530, 30, ((-5, 30),))
+        zones = [*large, short, smallest]
+        self.assertEqual(list(qseek.timed_zones(disc, zones)), large)
+        qseek.check_extra(disc, zones, [400 + qseek.RUN_SPAN])
+        for sector in (2520, 2005, 400 + qseek.RUN_SPAN - 1):
+            with self.assertRaisesRegex(DiscError, f"--at {sector} lies in no zone"):
+                qseek.check_extra(disc, zones, [sector])
+        file = open_subchannel(self.dir / "Game.subcode", disc)
+        drive = HuntingDrive()
+        result = qseek.measure(drive, drive.clock, disc, file, [short], [], 1, silent_log)
+        self.assertEqual((result.record["status"], result.reads), ("unavailable", []))
+        self.assertIn("more than 12 sectors after INDEX 01", str(result.record["reason"]))
+
     def test_spread_keeps_the_ends(self) -> None:
         self.assertEqual(qseek.spread(list(range(100)), 3), [0, 50, 99])
         self.assertEqual(qseek.spread([1, 2], 6), [1, 2])
