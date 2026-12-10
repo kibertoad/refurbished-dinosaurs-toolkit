@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from . import ccd
 from .disc import FRAMES_PER_SECOND, MSF_OFFSET, DiscError
 
 if TYPE_CHECKING:
@@ -87,8 +88,8 @@ class TrackQ:
     ``in_place``: mode 1 Qs with a good CRC that give the sector's own address. ``elsewhere``:
     mode 1 Qs with a good CRC that give another address, as a protection may master them.
     ``crc_failing``: Qs whose CRC fails (a read error, or a mark a protection pressed).
-    ``other_modes``: Qs with a good CRC in mode 2 or 3 (the catalog number or the ISRC), which
-    give no address.
+    ``other_modes``: Qs with a good CRC that give no address: those in another mode, such as 2 or
+    3 (the catalog number or the ISRC), and mode 1 Qs whose address is not a valid time.
     """
 
     track: int
@@ -217,6 +218,19 @@ def _q_address(q: bytes) -> int | None | bool:
     return (minutes * 60 + seconds) * FRAMES_PER_SECOND + frames - MSF_OFFSET
 
 
+def _matches_generated(file: SubchannelFile, disc: Disc) -> bool:
+    """Whether every sector of every track has the entry the archiver generates for it from the
+    table of contents (see ``ccd.subchannel``)."""
+    for track in disc.tracks:
+        lba = track.start
+        for chunk in file.iter_deinterleaved(track.start, track.end):
+            for at in range(0, len(chunk), ENTRY_BYTES):
+                if chunk[at : at + ENTRY_BYTES] != ccd.subchannel(track, lba):
+                    return False
+                lba += 1
+    return True
+
+
 def open_subchannel(path: Path, disc: Disc) -> SubchannelFile:
     """Open the subchannel file at ``path`` of ``disc``, in the layout its suffix names.
 
@@ -227,6 +241,10 @@ def open_subchannel(path: Path, disc: Disc) -> SubchannelFile:
     one shifted by some sectors, a file of a disc whose tracks lie elsewhere, or one of a disc of
     several sessions whose gaps differ from the disc's fails these. The Qs give positions only, so
     a file of another disc whose tracks cover the same sectors passes.
+
+    A ``.sub`` whose every entry is the one the archiver generates from the table of contents is
+    refused too: it may be a generated CloneCD copy's, and it holds nothing the tracks do not
+    give. redumper writes a ``.subcode`` only from a disc, so one is not refused for this.
     """
     suffix = path.suffix.lower()
     if suffix not in LAYOUTS:
@@ -275,4 +293,6 @@ def open_subchannel(path: Path, disc: Disc) -> SubchannelFile:
     misplaced = [t.track for t in tracks if t.elsewhere and not t.in_place]
     if misplaced:
         raise refuse(f"every addressed Q of track {misplaced[0]} gives another sector's address")
+    if layout == "deinterleaved" and _matches_generated(probe, disc):
+        raise refuse("every entry is the one generated from the table of contents, so it cannot be told from a generated file")
     return SubchannelFile(path, layout, first, entries, tracks)

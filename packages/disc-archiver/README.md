@@ -68,9 +68,11 @@ into two copies:
 The subchannel is never made up for these copies: a dump from cdrdao, the data track copy or an
 image without a subchannel file gets no `bincue-split/<name>.sub`, and its `ccd` copy keeps the
 generated subchannel, labelled as such. A `rip` with cdrdao or the data track copy does not read a
-subchannel file left beside its dump by an earlier copy into the same folder, and logs that it
-skipped it. The other formats have no place for it: each one's notes say which of the copies
-written holds it, and its verification lists it under `notCompared`.
+subchannel file left beside its dump by an earlier copy into the same folder, and a `rip` with
+redumper reads no `.sub` left there. Each logs the file it skipped. Move that file away: a later
+`convert` or `check` of the dump's cue sheet could take it. The other formats have no place for
+the subchannel: each one's notes say which of the copies written holds it, and its verification
+lists it under `notCompared`.
 
 `convert` and `check` take the subchannel from a file beside a cue sheet, named as the sheet:
 redumper's `<name>.subcode` first, then a deinterleaved `<name>.sub` (DiscImageCreator's, or a
@@ -87,9 +89,12 @@ Qs all give other addresses. A file in the other layout, one shifted by some sec
 disc whose tracks lie elsewhere fails that. The Q frames give positions only, so a file of another
 disc whose tracks cover the same sectors is taken: keep each dump's files in its own folder. A
 refused file is logged, recorded in `source.subchannel` with the reason, and left out of every
-copy. Q frames that give another sector's address, as some protections master them, are kept
-as read, and `source.subchannel.tracks` counts them per track. redumper's
-`subchannelShift` correction is not applied: the file holds what the drive returned.
+copy. A `.sub` whose every entry is the one the archiver generates from the table of contents is
+refused as well: a generated CloneCD copy's `.sub` could have been put beside the cue sheet, and
+such a file holds nothing the tracks do not give. Q frames that give another sector's address, as some protections master them and some drives
+return them out of step with the data, are kept as read, and `source.subchannel.tracks` counts them
+per track. redumper's `subchannelShift` correction is not applied: the file holds what the drive
+returned, so one whose Q frames are shifted over the whole disc is refused.
 
 ### Drives redumper does not list
 
@@ -546,8 +551,10 @@ My Game/
   `.sub`), `sectors` (its entries, null when its size is not whole entries) and `status`. `read`
   adds `tracks`: for each track, from its INDEX 00 to its end, the sectors whose Q has a good CRC
   and gives the sector's own address (`inPlace`) or another one (`elsewhere`), whose Q fails its
-  CRC (`crcFailing`, a read error or a mark a protection pressed) and whose Q is a catalog number
-  or ISRC frame (`otherModes`). `refused` adds `reason`, and no copy carries the file.
+  CRC (`crcFailing`, a read error or a mark a protection pressed) and whose Q has a good CRC and
+  gives no address (`otherModes`: a catalog number or ISRC frame, another mode, or an invalid
+  time). `refused` adds `reason`, and no copy carries the file. When a `.subcode` and a `.sub` were
+  both tried, `otherRefused` lists the records of the refused ones besides this file.
 - `profile.checks`: each expectation of the profile and what the disc showed.
 - `outputs`: each format's files, with size, CRC32, MD5, SHA-1 and SHA-256 (the hashes disc
   databases such as Redump list, which `--dat` compares) and XXH3-128 (`xxh3`), what the
@@ -565,7 +572,8 @@ My Game/
     ISO-plus-audio formats drop, which sectors were empty form 2 sectors (an ISO holds them as zero
     blocks, and its `notes` name them), sessions a CHD does not hold, and the catalog number, ISRC
     codes, FLAGS, indexes or CD-Text of the formats above that do not carry them (an `iso`
-    lists the catalog number, the CD-Text and its data track's own items).
+    lists the catalog number, the CD-Text and its data track's own items), and the subchannel read
+    from the disc, which only `bincue-split` and `ccd` carry.
   - `mismatched`: `differences` says what differs.
 
   `subchannel`, on `bincue-split` and `ccd`, is the copy's `.sub`: `file` (its path, hashed with the
@@ -573,8 +581,7 @@ My Game/
   sector from 0 to the last lead-out, gaps between sessions included; `image`: one per sector the
   `.img` holds, in its order) and `origin` (`read` from the disc, or `generated` from the table of
   contents). It is null on a `bincue-split` copy whose source has no subchannel. A `.sub` that
-  holds the subchannel read from the disc is compared entry for entry with the source's: a
-  `bincue-split` copy's is read back beside its cue sheet.
+  holds the subchannel read from the disc is compared entry for entry with the source's.
 - `unavailable`: formats that could not be made from this source, and why. A plain ISO has no raw
   sectors, so no BIN/CUE, CloneCD, CHD, MDS or NRG can be made from it. An NRG file holds a
   catalog number of 13 digits and ISRC codes of 12 letters and digits; a source with other values

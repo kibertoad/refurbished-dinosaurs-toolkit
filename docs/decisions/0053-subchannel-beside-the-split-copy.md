@@ -42,9 +42,12 @@ Programs that read a subchannel file:
    `.sub`, and taken only when its size reaches the last lead-out and its Q addresses place the
    disc's sectors where its tracks have them. The Q addresses give positions only, so this
    catches a file of the wrong layout, a shifted one, or one of a disc whose tracks lie
-   elsewhere, and takes a file of another disc whose tracks cover the same sectors. A rip by
-   cdrdao or the data track copy reads no file beside its dump, since one there was left by an
-   earlier copy. A refused file is recorded with the reason and left out. `convert` of an
+   elsewhere, and takes a file of another disc whose tracks cover the same sectors. A `.sub`
+   identical to the one generated from the table of contents is refused, since it cannot be told
+   from a generated one and dropping it loses nothing the tracks do not give. A rip by
+   cdrdao or the data track copy reads no file beside its dump, and one by redumper reads only
+   the `.subcode`, since any other was left by an earlier copy. A refused file is recorded with
+   the reason and left out. `convert` of an
    archival cue sheet therefore makes the `.sub` for rips made before this change, without the
    disc. A `.sub` beside a `.ccd` is not read, since it may be generated.
 5. The Redump comparison hashes the cue sheet and the track files only, as before.

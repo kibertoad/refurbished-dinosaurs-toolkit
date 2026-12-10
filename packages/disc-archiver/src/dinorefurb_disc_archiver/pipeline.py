@@ -17,7 +17,7 @@ import subprocess
 import tempfile
 import time
 import zlib
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Collection, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from importlib import metadata
@@ -84,13 +84,15 @@ def check_name(name: str) -> str:
 
 
 @contextmanager
-def open_source(path: Path, work: Path, log: Log, *, read_subchannel: bool = True) -> Iterator[Disc]:
+def open_source(
+    path: Path, work: Path, log: Log, *, subchannel_suffixes: Collection[str] = tuple(subchannel.LAYOUTS)
+) -> Iterator[Disc]:
     """Open a cue sheet, ISO, CloneCD, CHD, Alcohol 120% or Nero image as a Disc. A CHD is unpacked under ``work``.
 
     A cue sheet takes the DPM data of the measurement beside it (``<name>.dpm.json``, see
     ``dpm.sidecar_path``), as a drive's dump keeps it, and an Alcohol 120% image its own. It also
     takes the subchannel file beside it, redumper's ``<name>.subcode`` or a deinterleaved
-    ``<name>.sub`` (see :func:`attach_subchannel`), unless ``read_subchannel`` is false.
+    ``<name>.sub`` (see :func:`attach_subchannel`), among the suffixes in ``subchannel_suffixes``.
     """
     suffix = path.suffix.lower()
     if suffix == ".cue":
@@ -98,8 +100,7 @@ def open_source(path: Path, work: Path, log: Log, *, read_subchannel: bool = Tru
         sidecar = sidecar_path(path)
         if sidecar.is_file():
             disc.dpm = read_sidecar(sidecar)
-        if read_subchannel:
-            attach_subchannel(disc, path, log)
+        attach_subchannel(disc, path, log, subchannel_suffixes)
         yield disc
     elif suffix == ".iso":
         yield read_iso(path)
@@ -116,23 +117,31 @@ def open_source(path: Path, work: Path, log: Log, *, read_subchannel: bool = Tru
         raise DiscError(f"{path.name}: open a {', '.join(SOURCE_SUFFIXES)} file")
 
 
-def attach_subchannel(disc: Disc, sheet: Path, log: Log) -> None:
+def attach_subchannel(disc: Disc, sheet: Path, log: Log, suffixes: Collection[str] = tuple(subchannel.LAYOUTS)) -> None:
     """Give ``disc`` the subchannel file beside its cue sheet ``sheet``: the first of
-    ``<name>.subcode`` and ``<name>.sub`` that :func:`subchannel.open_subchannel` accepts.
+    ``<name>.subcode`` and ``<name>.sub`` that :func:`subchannel.open_subchannel` accepts. A file
+    whose suffix is not among ``suffixes`` is left alone.
 
     ``disc.subchannel_report`` records the accepted file, or the first refused one when none is
-    accepted, and stays None when there is no such file.
+    accepted, and stays None when there is no such file. Its ``otherRefused`` lists the records of
+    the other files refused, if any.
     """
+    records: list[dict[str, object]] = []
     for candidate in subchannel.candidates(sheet):
+        if candidate.suffix not in suffixes:
+            continue
         try:
             accepted = subchannel.open_subchannel(candidate, disc)
         except subchannel.SubchannelRefused as refused:
             log(f"subchannel: {refused.path.name} is not read: {refused.reason}")
-            disc.subchannel_report = disc.subchannel_report or refused.record()
+            records.append(refused.record())
             continue
         disc.subchannel_file = accepted
-        disc.subchannel_report = accepted.record()
-        return
+        records.insert(0, accepted.record())
+        break
+    if records:
+        report, *others = records
+        disc.subchannel_report = {**report, **({"otherRefused": others} if others else {})}
 
 
 @contextmanager
@@ -524,14 +533,11 @@ def verify_output(output: Output, disc: Disc, reference: dict, work: Path, log: 
     result = Verification()
     kind = output.format
     copied_dpm: Dpm | None = None
-    copied_subchannel: str | None = None
     if kind in ("bincue-split", "bincue", "ccd", "chd", "mds", "nrg", "iso-wav"):
-        with open_source(output.entry, work, log) as copy:
+        with open_source(output.entry, work, log, subchannel_suffixes=()) as copy:
             found = fingerprint(copy)
             copied = Metadata.of(copy)
             copied_dpm = copy.dpm
-            if kind == "bincue-split" and copy.subchannel_file is not None:
-                copied_subchannel = copy.subchannel_file.sha256([(0, copy.total_sectors)])
         if kind == "iso-wav" and any(t["mode"] == "MODE2" for t in reference["tracks"]):
             # The cue sheet types the ISO as MODE1/2048: it holds the user data, not the sector mode.
             found["tracks"] = [
@@ -607,31 +613,31 @@ def verify_output(output: Output, disc: Disc, reference: dict, work: Path, log: 
                 result.differences.append("the DPM data differs from the source")
         else:
             result.not_compared.append(f"the DPM data, which {format_by_id(kind).holder or f'the {kind} format'} does not hold")
-    _verify_subchannel(output, disc, copied_subchannel, result)
+    _verify_subchannel(output, disc, result)
     return result
 
 
-def _verify_subchannel(output: Output, disc: Disc, copied: str | None, result: Verification) -> None:
-    """Compare the subchannel read from the disc with the one the copy holds: for ``bincue-split``
-    the ``.sub`` read back beside its cue sheet (``copied``, its SHA-256), for ``ccd`` its ``.sub``
-    file over the image's sectors. Other formats list it as not compared."""
+def _verify_subchannel(output: Output, disc: Disc, result: Verification) -> None:
+    """Compare the subchannel read from the disc with the ``.sub`` the copy holds: ``bincue-split``
+    over the disc's sectors, ``ccd`` over the image's. Other formats list it as not compared."""
     source = disc.subchannel_file
     if source is None:
         return
-    if output.format == "bincue-split":
-        result.compared.append(f"the subchannel read from the disc, in {output.entry.stem}{subchannel.SUB_SUFFIX}")
-        if copied is None:
-            result.differences.append(f"{output.entry.stem}{subchannel.SUB_SUFFIX} is not read back beside the cue sheet")
-        elif copied != source.sha256([(0, disc.total_sectors)]):
-            result.differences.append("the subchannel differs from the one read from the disc")
-    elif output.format == "ccd":
-        written = output.entry.with_suffix(subchannel.SUB_SUFFIX)
-        result.compared.append(f"the subchannel read from the disc, in {written.name}")
-        expected = source.sha256(ccd.image_ranges(disc))
-        if not written.is_file() or hashlib.sha256(written.read_bytes()).hexdigest() != expected:
-            result.differences.append(f"{written.name} differs from the subchannel read from the disc")
-    else:
+    if output.format not in SUBCHANNEL_HOLDERS:
         result.not_compared.append(f"the subchannel read from the disc, which the {output.format} copy does not carry")
+        return
+    written = output.entry.with_suffix(subchannel.SUB_SUFFIX)
+    result.compared.append(f"the subchannel read from the disc, in {written.name}")
+    if not written.is_file():
+        result.differences.append(f"{written.name} is missing")
+        return
+    digest = hashlib.sha256()
+    with written.open("rb") as handle:
+        while chunk := handle.read(1 << 20):
+            digest.update(chunk)
+    ranges = ccd.image_ranges(disc) if output.format == "ccd" else [(0, disc.total_sectors)]
+    if digest.hexdigest() != source.sha256(ranges):
+        result.differences.append(f"{written.name} differs from the subchannel read from the disc")
 
 
 def _verify_game_dir(output: Output, disc: Disc, reference: dict, result: Verification) -> None:  # type: ignore[type-arg]
@@ -1163,12 +1169,17 @@ def archive(
         # sheet opened below, or converted later, would take it.
         for stale in {sidecar_path(ripped.path), sidecar_path(dump)}:
             stale.unlink(missing_ok=True)
-        # Only redumper reads the subchannel. A subchannel file beside another backend's dump was
-        # left by an earlier copy into these folders, maybe of another disc, so it is not read.
-        read_subchannel = chosen.id == "redumper"
-        if not read_subchannel and dump.suffix.lower() == ".cue":
-            for left in subchannel.candidates(dump):
-                log(f"subchannel: {left.name} beside the dump was not written by {chosen.title}, so it is not read.")
+        # Only redumper reads the subchannel, into a .subcode. Any other subchannel file beside the
+        # dump was left by an earlier copy into these folders, maybe of another disc, so it is not
+        # read. It may be that copy's master, so it is not deleted.
+        subchannel_suffixes: tuple[str, ...] = (subchannel.REDUMPER_SUFFIX,) if chosen.id == "redumper" else ()
+        for sheet in sorted({p for p in (ripped.path, dump) if p.suffix.lower() == ".cue"}):
+            for left in subchannel.candidates(sheet):
+                if left.suffix not in subchannel_suffixes:
+                    log(
+                        f"subchannel: {left.name} beside the dump was not written by {chosen.title}, so it is not read. Move "
+                        f"it out of {left.parent}: a later convert or check of {sheet.name} could take it as this disc's."
+                    )
         source: dict[str, object] = {
             "kind": "drive",
             "drive": drive,
@@ -1185,7 +1196,7 @@ def archive(
     else:
         assert image is not None
         dump = image
-        read_subchannel = True
+        subchannel_suffixes = tuple(subchannel.LAYOUTS)
         name = check_name(name or image.stem)
         source = {
             "kind": "image",
@@ -1198,7 +1209,7 @@ def archive(
             "dpm": None,
             "subchannel": None,
         }
-    with open_source(dump, output, log, read_subchannel=read_subchannel) as disc:
+    with open_source(dump, output, log, subchannel_suffixes=subchannel_suffixes) as disc:
         source["subchannel"] = disc.subchannel_report
         _log_subchannel(disc, log)
         raw = all(t.storage != "cooked" for t in disc.tracks)
@@ -1243,12 +1254,13 @@ def _log_subchannel(disc: Disc, log: Log) -> None:
     found = disc.subchannel_file
     if found is None:
         return
-    log(f"subchannel: {found.path.name} holds the subchannel read from the disc; bincue-split and ccd carry it.")
+    log(f"subchannel: {found.path.name} holds the subchannel read from the disc; a bincue-split or ccd copy carries it.")
     for track in found.tracks:
         if track.elsewhere:
             log(
                 f"subchannel: {track.elsewhere} sectors of track {track.track} have a Q that gives another sector's "
-                "address. Some protections master them so; the copies keep them as read."
+                "address. Some protections master them so, and some drives return them out of step with the data; "
+                "the copies keep them as read."
             )
 
 
