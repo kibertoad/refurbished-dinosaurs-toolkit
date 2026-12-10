@@ -205,7 +205,7 @@ def _bcd(value: int) -> int | None:
     return high * 10 + low if high <= 9 and low <= 9 else None
 
 
-def _q_address(q: bytes) -> int | None | bool:
+def q_address(q: bytes) -> int | None | bool:
     """The absolute address a Q frame gives: an LBA, None for a frame with a good CRC and no
     valid mode 1 address, or False when its CRC fails."""
     if binascii.crc_hqx(q[:10], 0) ^ 0xFFFF != int.from_bytes(q[10:12], "big"):
@@ -275,7 +275,7 @@ def open_subchannel(path: Path, disc: Disc) -> SubchannelFile:
                 owner += 1
             if owner < len(owners) and lba >= owners[owner][0]:
                 tally = owners[owner][2]
-                address = _q_address(bytes(view[at : at + CHANNEL_BYTES]))
+                address = q_address(bytes(view[at : at + CHANNEL_BYTES]))
                 if address is False:
                     tally[2] += 1
                 elif address is None:

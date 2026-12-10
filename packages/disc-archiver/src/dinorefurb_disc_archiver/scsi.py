@@ -149,7 +149,8 @@ class WindowsDrive:
             sense = bytes(request.sense)
             raise DriveError(
                 f"command 0x{cdb[0]:02X} returned status 0x{request.request.ScsiStatus:02X}, sense key 0x{sense[2] & 0x0F:X}, "
-                f"ASC/ASCQ 0x{sense[12]:02X}/0x{sense[13]:02X}"
+                f"ASC/ASCQ 0x{sense[12]:02X}/0x{sense[13]:02X}",
+                sense=(sense[2] & 0x0F, sense[12], sense[13]),
             )
         return self._buffer.raw[:length]
 

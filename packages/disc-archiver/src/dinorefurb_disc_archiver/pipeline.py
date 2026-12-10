@@ -25,7 +25,7 @@ from pathlib import Path
 
 import xxhash
 
-from . import cdda, ccd, dataerrors, dpmmeasure, isofs, mds, nrg, redump, subchannel, tools
+from . import cdda, ccd, dataerrors, dpmmeasure, isofs, mds, nrg, qseek, redump, subchannel, tools
 from .cue import read_cue, read_cue_metadata, read_iso
 from .disc import (
     RAW_SECTOR,
@@ -1066,6 +1066,8 @@ def archive(
     dat: Path | None = None,
     dpm: str = "auto",
     dpm_settings: dpmmeasure.Settings | None = None,
+    qseek_mode: str = "auto",
+    qseek_repeats: int = qseek.DEFAULT_REPEATS,
 ) -> dict[str, object]:
     """Copy a disc from ``drive``, or take the ``image`` already made, and write ``formats``.
 
@@ -1095,6 +1097,11 @@ def archive(
     ``dpm`` decides whether a drive's disc gets a DPM measurement after the dump (see
     :func:`measure_dpm`): ``auto`` when redumper's analysis calls for one, ``always`` or ``never``.
     ``dpm_settings`` are the measurement's speed, resolution and passes. ``source.dpm`` records it.
+
+    ``qseek_mode`` decides whether a drive's disc whose subchannel holds zones of Q frames that give
+    other sectors' addresses gets its reads there timed after the dump (see :func:`measure_qseek`):
+    ``auto`` or ``never``. ``qseek_repeats`` is how many times the pattern is read. ``source.qSeek``
+    records it.
     """
     from . import backends
 
@@ -1104,6 +1111,9 @@ def archive(
         raise DiscError(f"--dpm is one of {', '.join(DPM_MODES)}, not {dpm!r}")
     settings = dpm_settings or dpmmeasure.Settings()
     settings.check()
+    if qseek_mode not in QSEEK_MODES:
+        raise DiscError(f"--qseek is one of {', '.join(QSEEK_MODES)}, not {qseek_mode!r}")
+    qseek.check_repeats(qseek_repeats)
     if read_offset is not None and (drive is None or backend != "cdrdao"):
         raise DiscError(
             "a read offset is only corrected for the cdrdao backend; redumper corrects the drive's offset itself, "
@@ -1167,7 +1177,7 @@ def archive(
             )
         # A measurement left by an earlier copy into these folders is not this disc's, and a cue
         # sheet opened below, or converted later, would take it.
-        for stale in {sidecar_path(ripped.path), sidecar_path(dump)}:
+        for stale in {sidecar_path(ripped.path), sidecar_path(dump), qseek.sidecar_path(ripped.path), qseek.sidecar_path(dump)}:
             stale.unlink(missing_ok=True)
         # Only redumper reads the subchannel, into a .subcode. Any other subchannel file beside the
         # dump was left by an earlier copy into these folders, maybe of another disc, so it is not
@@ -1192,6 +1202,7 @@ def archive(
             "discAnalysis": analysis,
             "dpm": None,
             "subchannel": None,
+            "qSeek": None,
         }
     else:
         assert image is not None
@@ -1208,6 +1219,7 @@ def archive(
             "discAnalysis": None,
             "dpm": None,
             "subchannel": None,
+            "qSeek": None,
         }
     with open_source(dump, output, log, subchannel_suffixes=subchannel_suffixes) as disc:
         source["subchannel"] = disc.subchannel_report
@@ -1227,6 +1239,7 @@ def archive(
                     "DPM: neither an mds copy nor a bincue-split copy was asked for, and no other format holds DPM data. "
                     f"Convert {source['dump']} with --format mds to make a copy that holds it."
                 )
+            source["qSeek"] = measure_qseek(drive, disc, dump, output, qseek_mode, qseek_repeats, log)
         else:
             sidecar = sidecar_path(dump)
             measurement = read_sidecar_record(sidecar) if dump.suffix.lower() == ".cue" and sidecar.is_file() else None
@@ -1245,6 +1258,9 @@ def archive(
                     f"DPM: {sidecar.name} records a measurement that is {measurement.get('status')} and "
                     "holds no DPM data, so the copies lack the data the protection checks."
                 )
+            timing = qseek.sidecar_path(dump)
+            if dump.suffix.lower() == ".cue" and timing.is_file():
+                source["qSeek"] = {"status": "besideSource", "file": timing.name, "measurement": qseek.read_sidecar_record(timing)}
         return derive(disc, output, name, wanted, profile, log, source, unread, loaded)
 
 
@@ -1363,7 +1379,7 @@ ISO_PVD_SECTOR = 16
 SEPARATE_TRIGGER = "disc-archiver dpm was run"
 
 
-def check_same_disc(handle: dpmmeasure.CheckedDrive, disc: Disc, log: Log) -> dict[str, object]:
+def check_same_disc(handle: dpmmeasure.CheckedDrive, disc: Disc, log: Log, label: str = "DPM") -> dict[str, object]:
     """Check that the disc in ``handle`` is the one ``disc`` was dumped from.
 
     The drive's table of contents has to give each track's number, kind (data or audio) and
@@ -1377,7 +1393,7 @@ def check_same_disc(handle: dpmmeasure.CheckedDrive, disc: Disc, log: Log) -> di
     Sectors of zeros match on any disc, so at least ``SAME_DISC_MINIMUM`` of the matching sectors
     have to hold something else.
 
-    Returns what was compared, for the measurement's record.
+    Returns what was compared, for the measurement's record. ``label`` starts the lines logged.
 
     :raises DifferentDisc: the table of contents or a sector differs.
     :raises DiscError: too few sectors could be read on both sides to tell.
@@ -1432,10 +1448,10 @@ def check_same_disc(handle: dpmmeasure.CheckedDrive, disc: Disc, log: Log) -> di
         )
     for gap in assumed:
         log(
-            f"DPM: the dump assumed the standard gap of {gap['dump']} sectors before session {gap['session']}; "
+            f"{label}: the dump assumed the standard gap of {gap['dump']} sectors before session {gap['session']}; "
             f"the drive's table of contents gives {gap['drive']}, and the session was compared from there."
         )
-    log(f"DPM: the disc in the drive is the dumped disc: its table of contents and {compared} sectors match the dump.")
+    log(f"{label}: the disc in the drive is the dumped disc: its table of contents and {compared} sectors match the dump.")
     return {
         "tracks": len(tracks),
         "leadOut": lead_out,
@@ -1534,6 +1550,148 @@ def measure_dpm_separately(
 def _holds_accepted_measurement(path: Path) -> bool:
     try:
         return path.is_file() and read_sidecar(path) is not None
+    except DiscError:
+        return False
+
+
+QSEEK_MODES = ("auto", "never")
+QSEEK_SEPARATE_TRIGGER = "disc-archiver qseek was run"
+
+
+def _qseek_zones(disc: Disc) -> tuple[list[qseek.Zone], list[int], str]:
+    """The zones of the subchannel ``disc`` carries, every sector whose Q gives another address,
+    and why the measurement runs: the trigger."""
+    assert disc.subchannel_file is not None
+    zones, misplaced = qseek.scan(disc.subchannel_file, disc)
+    data = sum(1 for z in zones if z.data)
+    return zones, misplaced, (
+        f"{disc.subchannel_file.path.name} has {len(zones)} zones ({data} in data tracks) where Q frames give other "
+        "sectors' addresses"
+    )
+
+
+def _no_zones() -> dict[str, object]:
+    return {
+        "trigger": None,
+        "status": "none",
+        "reason": f"no {qseek.MINIMUM_ZONE} or more sectors close together have a Q that gives another sector's address",
+        "zones": [],
+    }
+
+
+def measure_qseek(
+    drive: str, disc: Disc, dump: Path, output: Path, mode: str, repeats: int, log: Log
+) -> dict[str, object] | None:
+    """Time reads where the Q subchannel of the disc in ``drive`` gives other sectors' addresses.
+
+    Returns the manifest's ``source.qSeek``: None when the dump carries no subchannel read from the
+    disc. Otherwise its ``status``: ``none``, no zone; ``measured`` or ``stopped`` (see
+    ``qseek.measure``), kept with every read in ``<name>.qseek.json`` beside the ``dump``;
+    ``unavailable``, it could not run here; ``skipped``, ``never`` kept it from running. Each
+    lists the ``zones``. The copy goes on in every case.
+    """
+    if disc.subchannel_file is None:
+        return None
+    zones, misplaced, cause = _qseek_zones(disc)
+    if not zones:
+        return _no_zones()
+    listed = [z.as_json() for z in zones]
+    if mode == "never":
+        log(f"Q timing: {cause}, but --qseek never skips timing reads there.")
+        return {"trigger": cause, "status": "skipped", "reason": "--qseek never was given", "zones": listed}
+    if not any(z.data for z in zones):
+        log(f"Q timing: {cause}, all in audio tracks, which READ(10) does not read.")
+        return {"trigger": cause, "status": "unavailable", "reason": "every zone lies in an audio track", "zones": listed}
+    try:
+        handle, clock = open_dpm_drive(drive)
+    except DpmUnavailable as error:
+        log(f"Q timing: not measured: {error}")
+        return {"trigger": cause, "status": "unavailable", "reason": str(error), "zones": listed}
+    log(f"Q timing: {cause}.")
+    try:
+        result = qseek.measure(handle, clock, disc, disc.subchannel_file, zones, misplaced, repeats, log)
+    finally:
+        _close(handle)
+    path = qseek.sidecar_path(dump)
+    record = {"trigger": cause, **result.record, "file": path.relative_to(output).as_posix()}
+    qseek.write_sidecar(path, record, result.reads)
+    log(f"Q timing: {path.name} keeps every read.")
+    return record
+
+
+def measure_qseek_separately(
+    drive: str, dump: Path, repeats: int, log: Log, replace: bool = False, extra: Collection[int] = ()
+) -> dict[str, object]:
+    """Time reads where the Q subchannel gives other sectors' addresses on the disc in ``drive``,
+    for a dump made before: ``disc-archiver qseek``.
+
+    ``dump`` is the dump's cue sheet (``archival/<name>.cue``), with the subchannel file read from
+    the disc beside it. The disc in the drive has to be the dumped one (see
+    :func:`check_same_disc`); then it is timed as a rip times it, and ``<name>.qseek.json`` is
+    written beside the cue sheet. ``extra`` adds runs of the pattern starting at those sectors,
+    each of which has to lie in a zone of a data track. A measurement stopped early does not
+    replace one that was not.
+
+    Returns the record: ``status`` ``none`` (nothing read, nothing written) when the subchannel
+    has no zone.
+
+    :raises DifferentDisc: the disc in the drive is another disc.
+    :raises DiscError: ``dump`` is not a cue sheet, has no subchannel file read from the disc
+        beside it, an ``extra`` sector lies in no zone, a timing is already beside it and
+        ``replace`` is False, or the drive cannot be used.
+    """
+    qseek.check_repeats(repeats)
+    if dump.suffix.lower() != ".cue":
+        raise DiscError(f"{dump.name} is not a cue sheet; give the cue sheet of the dump, archival/<name>.cue")
+    path = qseek.sidecar_path(dump)
+    if path.exists() and not replace:
+        raise DiscError(f"{path.name} already holds a Q timing of this dump; pass --replace to time it again over it")
+    disc = read_cue(dump)
+    attach_subchannel(disc, dump, log)
+    if disc.subchannel_file is None:
+        refused = disc.subchannel_report
+        why = f": {refused['file']} was refused: {refused['reason']}" if refused else ""
+        raise DiscError(
+            f"no subchannel read from the disc was found beside {dump.name}{why}. The Q timing finds its zones in redumper's "
+            f"{dump.stem}{subchannel.REDUMPER_SUFFIX} or a {subchannel.SUB_SUFFIX} of the same layout"
+        )
+    zones, misplaced, cause = _qseek_zones(disc)
+    for sector in sorted(extra):
+        if not any(z.data and z.first + qseek.RUN_SPAN <= sector < z.end for z in zones):
+            raise DiscError(
+                f"--at {sector} lies in no zone of a data track, at least {qseek.RUN_SPAN} sectors after its start; the zones "
+                f"are {', '.join(f'{z.first}-{z.end - 1}' for z in zones) or 'none'}"
+            )
+    if not zones:
+        log("Q timing: no zone of the subchannel has Qs that give other sectors' addresses, so nothing is read.")
+        return {**_no_zones(), "file": None}
+    if not any(z.data for z in zones):
+        raise DiscError(f"{cause}, all in audio tracks, which READ(10) does not read")
+    handle, clock = open_dpm_drive(drive)
+    try:
+        check = check_same_disc(handle, disc, log, "Q timing")
+        log(f"Q timing: {cause}.")
+        result = qseek.measure(handle, clock, disc, disc.subchannel_file, zones, misplaced, repeats, log, extra)
+    finally:
+        _close(handle)
+    record = {
+        "trigger": QSEEK_SEPARATE_TRIGGER,
+        **result.record,
+        "file": path.name,
+        "separate": {"archiver": package_version(), "sameDisc": check, "at": sorted(extra)},
+    }
+    if result.record["status"] != "measured" and _holds_complete_timing(path):
+        record["file"] = None
+        log(f"Q timing: the timing stopped early, so {path.name} keeps the complete timing it already held.")
+        return record
+    qseek.write_sidecar(path, record, result.reads)
+    log(f"Q timing: {path.name} keeps every read.")
+    return record
+
+
+def _holds_complete_timing(path: Path) -> bool:
+    try:
+        return path.is_file() and qseek.read_sidecar_record(path).get("status") == "measured"
     except DiscError:
         return False
 
