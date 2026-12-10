@@ -10,7 +10,8 @@ reads tells the disc from a copy. An emulator that models it needs the times of 
 After a dump whose subchannel was read (redumper's ``.subcode``), :func:`scan` finds the zones
 of a data track where the Q frames with a good CRC give another sector's address, and
 :func:`measure` times single-sector READ(10) commands there and in a control window of the same
-size, away from every zone, where no Q gives another sector's address:
+size, away from every zone, where no Q gives another sector's address and most sectors have
+their Q in place and readable data:
 
 - runs of the pattern a protection was seen to read (dividebysandwich/rust-dos#3764): from a
   sector ``E``, descending by two in three overlapping groups of four, ``E`` to ``E - 12``;
@@ -22,7 +23,8 @@ the drive goes to the disc. The data read is discarded. The run endpoints are sp
 sectors the dump holds as readable data sectors, since sectors without a valid sync or header
 fail in a drive. The pattern runs ``repeats`` times, the zone and the control taking turns to go
 first. Every read is recorded with its sector, the Q address the dump holds for it, its time
-and any error with its sense code.
+and any error with its sense code. A few reads before the first one, which are not recorded, let
+the drive spin the disc up.
 
 The drive is anything with ``read`` and ``description`` (see :class:`dpmmeasure.Drive`).
 """
@@ -32,12 +34,13 @@ from __future__ import annotations
 import bisect
 import json
 import statistics
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from .disc import RAW_SECTOR, Disc, DiscError, Track, header_lba
-from .dpmmeasure import Clock, Drive, DriveError
+from .backends import OUT_OF_STEP_SECTORS
+from .disc import RAW_SECTOR, Disc, DiscError, NotDataSector, Track, header_lba, user_data
+from .dpmmeasure import SPIN_UP_READS, Clock, Drive, DriveError
 from .subchannel import CHANNEL_BYTES, ENTRY_BYTES, SubchannelFile, q_address
 from .tools import Log
 
@@ -46,8 +49,7 @@ SIDECAR_VERSION = 1
 # Sectors whose Q gives another address join one zone when each lies at most this many sectors
 # after the one before, so a few sectors whose Q is in place or fails its CRC do not split a zone.
 MERGE_GAP = 16
-# A zone holds at least this many such sectors. Fewer are what a drive that returns its
-# subchannel out of step leaves, and one or two SecuROM marks.
+# A zone holds at least this many such sectors. A few are SecuROM marks or stray Qs.
 MINIMUM_ZONE = 16
 # The most zones timed, the largest first; the others are listed untimed.
 MAXIMUM_ZONES = 8
@@ -61,10 +63,14 @@ RUNS_PER_WINDOW = 6
 # The control window lies at least this far from the zone, so the hunting the zone causes is
 # over before it, and is searched outwards from there in steps of a quarter of its size.
 CONTROL_MARGIN = 1000
+# The least share of a control window's sectors that have their Q in place, and that the dump
+# holds readable. Scratches fail a few Qs of any window; where most fail, a drive hunts as well.
+CONTROL_SOUND_SHARE = 0.75
 DEFAULT_REPEATS = 3
 MAXIMUM_REPEATS = 10
-# A measurement stops after this long, or after this many reads in a row fail, and keeps what it
-# timed: a drive that retries every read for seconds, or one that lost the disc.
+# A measurement stops after this long, and keeps what it timed: a drive that retries every read
+# for seconds. After this many reads in a row fail it leaves out the rest of that window, or stops
+# when the drive cannot read the first data sector either: it lost the disc.
 TIME_LIMIT_NS = 20 * 60 * 1_000_000_000
 MAXIMUM_ERRORS_IN_A_ROW = 50
 NS_PER_MS = 1_000_000
@@ -74,8 +80,9 @@ NS_PER_MS = 1_000_000
 class Zone:
     """Sectors ``first`` to ``end - 1`` of a track where Q frames give other sectors' addresses.
 
-    ``elsewhere`` counts the sectors whose Q has a good CRC and gives another address; the rest of
-    the zone (fewer than ``MERGE_GAP`` sectors at a time) has Qs in place or failing their CRC.
+    ``elsewhere`` counts the sectors whose Q has a good CRC and gives an address more than
+    ``OUT_OF_STEP_SECTORS`` away; the rest of the zone (fewer than ``MERGE_GAP`` sectors at a time)
+    has Qs in place, nearer ones or ones failing their CRC.
     ``offsets`` gives the commonest differences between the Q address and the sector, with how
     many sectors have each.
     """
@@ -111,7 +118,9 @@ def scan(file: SubchannelFile, disc: Disc) -> tuple[list[Zone], list[int]]:
     order, and every sector whose Q with a good CRC gives another address, sorted.
 
     A zone lies inside one track, from its INDEX 00, and holds at least ``MINIMUM_ZONE`` such
-    sectors, none more than ``MERGE_GAP`` sectors from the next.
+    sectors, none more than ``MERGE_GAP`` sectors from the next. A Q of a sector at most
+    ``OUT_OF_STEP_SECTORS`` away makes no zone: a drive that returns its subchannel out of step
+    with its data leaves thousands of those, whatever the pressing holds.
     """
     zones: list[Zone] = []
     misplaced: list[int] = []
@@ -123,6 +132,9 @@ def scan(file: SubchannelFile, disc: Disc) -> tuple[list[Zone], list[int]]:
                 address = q_address(chunk[at : at + CHANNEL_BYTES])
                 if address is not None and address is not False and address != lba:
                     misplaced.append(lba)
+                    if abs(address - lba) <= OUT_OF_STEP_SECTORS:
+                        lba += 1
+                        continue
                     if runs and lba - runs[-1][1] <= MERGE_GAP:
                         first, _, offsets = runs[-1]
                         runs[-1] = (first, lba, offsets)
@@ -141,26 +153,60 @@ def scan(file: SubchannelFile, disc: Disc) -> tuple[list[Zone], list[int]]:
 
 def readable(track: Track, first: int, end: int) -> list[int]:
     """The sectors ``first`` to ``end - 1`` of ``track`` that the dump holds as data sectors whose
-    sync and header give their own address: those a drive's READ(10) can return. Every sector of
-    a track stored as user data counts."""
+    sync and header give their own address and which hold user data of the track's mode: those a
+    drive's READ(10) can return, which leaves out MODE2 form 2 sectors. Every sector of a track
+    stored as user data counts."""
     if track.storage == "cooked":
         return list(range(first, end))
     found = []
     lba = first
     for chunk in track.iter_raw(first - track.index1, end - track.index1):
         for at in range(0, len(chunk), RAW_SECTOR):
-            if header_lba(chunk[at : at + 16]) == lba:
+            if header_lba(chunk[at : at + 16]) == lba and _holds_user_data(chunk[at : at + RAW_SECTOR], track, lba):
                 found.append(lba)
             lba += 1
     return found
 
 
+def _holds_user_data(sector: bytes, track: Track, lba: int) -> bool:
+    try:
+        user_data(sector, track.mode, lba)
+    except NotDataSector:
+        return False
+    return True
+
+
+def sound(file: SubchannelFile, disc: Disc, start: int, length: int) -> bool:
+    """Whether at least ``CONTROL_SOUND_SHARE`` of the ``length`` sectors from ``start``, inside one
+    data track, have a Q that gives their own address, and as many are :func:`readable`. A drive
+    hunts where Qs fail their CRC too, so a window of such sectors is no control."""
+    allowed = length - CONTROL_SOUND_SHARE * length
+    missing = 0
+    lba = start
+    for chunk in file.iter_deinterleaved(start, start + length):
+        for at in range(CHANNEL_BYTES, len(chunk), ENTRY_BYTES):
+            address = q_address(chunk[at : at + CHANNEL_BYTES])
+            missing += address is None or address is False or address != lba
+            lba += 1
+        if missing > allowed:
+            return False
+    track = next(t for t in disc.data_tracks if t.index1 <= start < t.end)
+    return length - len(readable(track, start, start + length)) <= allowed
+
+
 def find_control(
-    disc: Disc, zone_first: int, zone_end: int, length: int, misplaced: Sequence[int], avoid: Sequence[Zone] = ()
+    disc: Disc,
+    zone_first: int,
+    zone_end: int,
+    length: int,
+    misplaced: Sequence[int],
+    avoid: Sequence[Zone] = (),
+    accept: Callable[[int], bool] | None = None,
 ) -> int | None:
     """The first sector of a window of ``length`` sectors inside a data track, from its INDEX 01,
     where no Q gives another sector's address, nearest to the zone and at least
-    ``CONTROL_MARGIN`` sectors from it and from each zone of ``avoid``; None when there is none."""
+    ``CONTROL_MARGIN`` sectors from it and from each zone of ``avoid``; None when there is none.
+    ``accept`` is asked about the first sector of each such window and may refuse it."""
     spans = [(t.index1, t.end) for t in disc.data_tracks]
 
     def clean(start: int) -> bool:
@@ -169,7 +215,9 @@ def find_control(
         # A drive seeking into a window beside another zone can land in it and hunt there too.
         if any(z.first - CONTROL_MARGIN < start + length and start < z.end + CONTROL_MARGIN for z in avoid):
             return False
-        return bisect.bisect_left(misplaced, start + length) == bisect.bisect_left(misplaced, start)
+        if bisect.bisect_left(misplaced, start + length) != bisect.bisect_left(misplaced, start):
+            return False
+        return accept is None or accept(start)
 
     step = max(16, length // 4)
     before = zone_first - CONTROL_MARGIN - length
@@ -331,8 +379,10 @@ def measure(
     control, ``repeats`` times. ``extra`` adds runs that start at those sectors to the zones
     that hold them. Zones of audio tracks, and further ones, are listed untimed with the reason.
 
-    The record's ``status`` is ``measured``, or ``stopped`` with a ``reason`` when the time limit
-    or a row of failed reads ended it early; what was timed is kept either way. It is
+    The record's ``status`` is ``measured``, or ``stopped`` with a ``reason`` when some planned
+    reads were not made; what was timed is kept either way. The time limit ends the measurement.
+    A row of failed reads ends it when the home sector cannot be read then either; when it can,
+    the drive still reads the disc, so only the rest of that window is left out. It is
     ``unavailable``, with nothing read, when no zone can be timed (see :func:`timed_zones`).
     """
     check_repeats(repeats)
@@ -361,11 +411,15 @@ def measure(
         length = zone.end - first
         start = None
         while start is None and length > RUN_SPAN:
-            start = find_control(disc, first, zone.end, length, misplaced, zones)
+            size = length
+            start = find_control(disc, first, zone.end, size, misplaced, zones, lambda at, size=size: sound(file, disc, at, size))
             if start is None:
                 length //= 2
         if start is None:
-            entry.update(controlWindow=None, controlReason="no window of a data track whose Qs all give their own sector's address")
+            entry.update(
+                controlWindow=None,
+                controlReason="no window of a data track where no Q gives another sector's address and most sectors are sound",
+            )
             continue
         control_track = next(t for t in disc.data_tracks if t.index1 <= start < t.end)
         control = window(
@@ -395,15 +449,31 @@ def measure(
     ]
     reads: list[dict[str, object]] = []
     status, reason = "measured", None
+    # The drive may have spun down since the dump; its spin-up is not the zone's hunting.
+    for _ in range(SPIN_UP_READS if order else 0):
+        try:
+            drive.read(home)
+        except DriveError:
+            pass
     started = clock()
     in_a_row = 0
+    given_up: list[tuple[int, str]] = []
     for repeat, index, which, plan in order:
+        if (index, which) in given_up:
+            continue
         for role, point, lba in plan:
             if clock() - started > TIME_LIMIT_NS:
                 reason = f"the time limit of {TIME_LIMIT_NS // 60_000_000_000} minutes was reached"
-            elif in_a_row >= MAXIMUM_ERRORS_IN_A_ROW:
-                reason = f"{MAXIMUM_ERRORS_IN_A_ROW} reads in a row failed"
-            if reason:
+                break
+            if in_a_row >= MAXIMUM_ERRORS_IN_A_ROW:
+                in_a_row = 0
+                try:
+                    drive.read(home)
+                except DriveError:
+                    reason = f"{MAXIMUM_ERRORS_IN_A_ROW} reads in a row failed, and then the first data sector"
+                else:
+                    given_up.append((index, which))
+                    log(f"Q timing: {MAXIMUM_ERRORS_IN_A_ROW} reads in a row failed; leaving out the rest of this {which} window.")
                 break
             before = clock()
             error = None
@@ -427,8 +497,15 @@ def measure(
                 }
             )
         if reason:
-            status = "stopped"
             break
+    if given_up and not reason:
+        left_out = ", ".join(
+            f"the {'zone' if which == 'zone' else 'control window of the zone'} at sector {zones[index].first}"
+            for index, which in given_up
+        )
+        reason = f"{MAXIMUM_ERRORS_IN_A_ROW} reads in a row failed in {left_out}, so the rest of its reads were left out"
+    if reason:
+        status = "stopped"
     for index, entry in enumerate(listed):
         if not entry.get("timed"):
             continue
@@ -443,7 +520,7 @@ def measure(
     if not planned:
         status, reason = "unavailable", f"no zone of a data track has more than {RUN_SPAN} sectors after INDEX 01"
     elif reason:
-        log(f"Q timing: stopped early: {reason}. The {len(reads)} reads timed are kept.")
+        log(f"Q timing: incomplete: {reason}. The {len(reads)} reads timed are kept.")
     else:
         log(f"Q timing: timed {len(reads)} reads in {seconds} s; {errors} failed.")
     record: dict[str, object] = {

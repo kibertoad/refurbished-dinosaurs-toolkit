@@ -192,8 +192,9 @@ real drive's times, so after the dump `rip` times them
 ([ADR 0054](../../docs/decisions/0054-q-seek-timing.md)).
 
 It looks for zones in the [subchannel](#subchannel) redumper read: stretches of a track where at
-least 16 Q frames with a good CRC give another sector's address, none more than 16 sectors from
-the next. Whenever a data track has one, `rip` times reads there, with no option needed;
+least 16 Q frames with a good CRC give the address of a sector more than 10 away, none more than
+16 sectors from the next. A nearer address is what a drive that returns its subchannel out of
+step with the data leaves, so it makes no zone. Whenever a data track has one, `rip` times reads there, with no option needed;
 `--qseek never` turns it off, and the manifest then lists the zones it skipped. For each zone, at
 most the 8 largest of those where more than 12 sectors follow the track's INDEX 01, so a run
 fits:
@@ -201,18 +202,23 @@ fits:
 - runs of a pattern a protection was seen to read: from a sector `E`, the sectors `E`, `E-2`,
   `E-4`, `E-6`, then `E-6` to `E-12`, then `E-5` to `E-11`, each descending by two. The runs start
   at six sectors spread over the zone, chosen among the sectors the dump holds as readable data
-  sectors (a valid sync and header), since the others fail in a drive;
+  sectors (a valid sync and header, and user data of the track's mode, which a MODE2 form 2
+  sector does not hold), since the others fail in a drive;
 - single reads of the zone's first, middle and last readable sectors, each after a read of the
   first data track's first sector, so the drive comes from far away;
 - the same reads in a control window of the zone's size, in a data track, at least 1,000 sectors
-  from the zone and from every other zone, where no Q gives another sector's address. A shorter
-  window is taken when no window of that size is clear.
+  from the zone and from every other zone, where no Q gives another sector's address and at
+  least three quarters of the sectors have their Q in place and are readable in the dump. A
+  shorter window is taken when there is none of that size.
 
 The pattern is read `--qseek-repeats` times (3), the zone and the control taking turns to go
 first. Each read is one sector, READ(10) with Force Unit Access so the drive goes to the disc, at
 the speed the drive chooses, timed alone from sending the command to its completion; the data is
-discarded. A read that fails is still timed, and keeps its error and sense code. The measurement
-stops after 20 minutes, or after 50 reads in a row fail, and keeps what it timed. It runs on
+discarded. A few reads of the first data sector beforehand, which are not recorded, let the drive
+spin the disc up. A read that fails is still timed, and keeps its error and sense code. The measurement
+stops after 20 minutes and keeps what it timed. After 50 reads in a row fail, it reads the first
+data sector: when that works, it leaves out the rest of that window's reads, in every repeat, and
+goes on with the others; when it fails too, it stops. It runs on
 Windows only, through SCSI pass-through, in the drive the dump was made in. Zones of audio tracks
 are listed and not timed.
 
@@ -625,8 +631,8 @@ My Game/
   from the disc, and for a `convert` whose source has no `.qseek.json` beside it. Otherwise it
   holds `status`:
   - `none`: no zone; `reason` says so and `zones` is `[]`.
-  - `measured`: every planned read was made. `stopped`: the time limit or a row of failed reads
-    ended it early, as `reason` says, and what was timed is kept. Both hold `trigger` (the
+  - `measured`: every planned read was made. `stopped`: the time limit or rows of failed reads
+    left some out, as `reason` says, and what was timed is kept. Both hold `trigger` (the
     subchannel file and how many zones it has), `drive` (the drive's inquiry), `forceUnitAccess`,
     `repeats`, `homeSector` (the sector read before each far read), `runPattern` (the sectors
     before a run's start that it reads, in order), `timedReads`, `failedReads`, `seconds` and
@@ -636,18 +642,19 @@ My Game/
     after INDEX 01.
   - `skipped`: `--qseek never` kept it from running.
   - `besideSource`, for `convert` of a cue sheet with a `.qseek.json` beside it: `file` and
-    `measurement`, the record of the rip or `disc-archiver qseek` run that wrote it.
+    `measurement`, the record of the rip or `disc-archiver qseek` run that wrote it. A file that
+    cannot be read does not stop the convert: `measurement` is null and `reason` says why.
 
   Every status but `none` and `besideSource` lists the `zones`: each one's `track`, `kind` (`data`
-  or `audio`), `first`, `last` and `sectors`, `elsewhere` (the sectors whose Q gives another
-  address) and `offsets` (up to 8 of the commonest differences between the Q address and the
+  or `audio`), `first`, `last` and `sectors`, `elsewhere` (the sectors whose Q gives an
+  address more than 10 sectors away) and `offsets` (up to 8 of the commonest differences between the Q address and the
   sector, each as `offset` and `sectors`). A timed zone adds `timed` (true), `zoneWindow` and
   `controlWindow` (each with `first`, `last`, `sectors`, `unreadableInDump`, the sectors the dump
   holds without a valid sync and header, `runs`, the sectors the runs start at, and `far`, the
   sectors read from afar; `controlWindow` is null, with `controlReason`, when no window was clear)
   and `timing`: for the `zone` and the `control`, for `run` and `far` reads, `reads`, `errors` and
   the `medianMs`, `minMs` and `maxMs` of the reads that succeeded. A zone not timed has `timed`
-  false and a `reason`.
+  false and a `reason`. An `unavailable` or `skipped` record's zones have no `timed`.
 - `profile.checks`: each expectation of the profile and what the disc showed.
 - `outputs`: each format's files, with size, CRC32, MD5, SHA-1 and SHA-256 (the hashes disc
   databases such as Redump list, which `--dat` compares) and XXH3-128 (`xxh3`), what the

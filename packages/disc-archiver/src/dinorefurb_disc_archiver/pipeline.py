@@ -1260,7 +1260,7 @@ def archive(
                 )
             timing = qseek.sidecar_path(dump)
             if dump.suffix.lower() == ".cue" and timing.is_file():
-                source["qSeek"] = {"status": "besideSource", "file": timing.name, "measurement": qseek.read_sidecar_record(timing)}
+                source["qSeek"] = _qseek_beside(timing, log)
         return derive(disc, output, name, wanted, profile, log, source, unread, loaded)
 
 
@@ -1580,10 +1580,13 @@ def _untimed_reason(disc: Disc, zones: Sequence[qseek.Zone]) -> str | None:
 
 
 def _no_zones() -> dict[str, object]:
+    from . import backends
+
     return {
         "trigger": None,
         "status": "none",
-        "reason": f"no {qseek.MINIMUM_ZONE} or more sectors close together have a Q that gives another sector's address",
+        "reason": f"no {qseek.MINIMUM_ZONE} or more sectors close together have a Q that gives the address of a sector "
+        f"more than {backends.OUT_OF_STEP_SECTORS} away",
         "zones": [],
     }
 
@@ -1629,6 +1632,18 @@ def measure_qseek(
     return record
 
 
+def _qseek_beside(path: Path, log: Log) -> dict[str, object]:
+    """``source.qSeek`` of a convert whose cue sheet has the Q timing ``path`` beside it. No copy
+    holds the timing, so one that cannot be read does not stop the convert."""
+    record: dict[str, object] = {"status": "besideSource", "file": path.name}
+    try:
+        record["measurement"] = qseek.read_sidecar_record(path)
+    except DiscError as error:
+        log(f"Q timing: {error}. The manifest leaves it out.")
+        record.update(measurement=None, reason=str(error))
+    return record
+
+
 def measure_qseek_separately(
     drive: str, dump: Path, repeats: int, log: Log, replace: bool = False, extra: Collection[int] = ()
 ) -> dict[str, object]:
@@ -1663,7 +1678,7 @@ def measure_qseek_separately(
         why = f": {refused['file']} was refused: {refused['reason']}" if refused else ""
         raise DiscError(
             f"no subchannel read from the disc was found beside {dump.name}{why}. The Q timing finds its zones in redumper's "
-            f"{dump.stem}{subchannel.REDUMPER_SUFFIX} or a {subchannel.SUB_SUFFIX} of the same layout"
+            f"{dump.stem}{subchannel.REDUMPER_SUFFIX} or a deinterleaved {subchannel.SUB_SUFFIX}"
         )
     zones, misplaced, cause = _qseek_zones(disc)
     qseek.check_extra(disc, zones, extra)

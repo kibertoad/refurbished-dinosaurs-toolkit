@@ -25,9 +25,10 @@ it by hand later means inserting the disc again.
 
 1. After a dump whose subchannel was read from the disc, the archiver scans its Q frames
    (`qseek.scan`). A zone is a stretch of one track where at least 16 Q frames with a good CRC
-   give another sector's address, none more than 16 sectors from the next. Fewer are what a drive
-   that returns its subchannel out of step leaves, or a few marks, which are not what this
-   times. The zone records the commonest differences between the Q address and the sector.
+   give the address of a sector more than 10 away, none more than 16 sectors from the next. Fewer
+   are a few marks. A drive that returns its subchannel out of step with its data leaves
+   thousands of Qs of sectors at most 10 away (`OUT_OF_STEP_SECTORS`, as redumper's SecuROM list
+   is counted), whatever the pressing holds, so those make no zone. The zone records the commonest differences between the Q address and the sector.
 2. When the disc has a zone in a data track, `rip` times reads there with no option needed
    (`--qseek never` turns it off). It is one more exception to ADR 0004 decision 2: single-sector
    READ(10) commands with Force Unit Access, their data discarded, through the SCSI pass-through
@@ -39,15 +40,20 @@ it by hand later means inserting the disc again.
    first, middle and last readable sectors, each after a read of the first data track's first
    sector so the drive comes from far away. The same reads run in a control window of the zone's
    size (a shorter one when none is clear), in a data track, at least 1,000 sectors from the zone
-   and from every other zone, where no Q gives another sector's address: the drive's time for
-   the same pattern with Q in place. The pattern runs three times, the zone and the control
+   and from every other zone, where no Q gives another sector's address and at least three
+   quarters of the sectors have their Q in place and are readable in the dump: the drive's time
+   for the same pattern with Q in place. The pattern runs three times, the zone and the control
    taking turns to go first. Each read is timed alone, from sending the command to its
    completion, as the protection times it. The run starts and the single reads are chosen among
-   the sectors the dump holds as readable data sectors, since sectors without a valid sync fail
-   in a drive; a read that fails is still timed and keeps its sense code.
+   the sectors the dump holds as readable data sectors, since sectors without a valid sync or
+   user data of the track's mode fail in a drive; a read that fails is still timed and keeps
+   its sense code. A few unrecorded reads come first, so the drive's spin-up is not timed.
 4. At most the 8 largest zones are timed, of those where more than 12 sectors follow the
-   track's INDEX 01, so a run fits. A measurement stops after 20 minutes, or after 50 reads in a
-   row fail, and keeps what it timed. Zones in audio tracks, which READ(10) does not read, are
+   track's INDEX 01, so a run fits. A measurement stops after 20 minutes and keeps what it
+   timed. After 50 reads in a row fail it reads the first data sector. When that works, the
+   drive still reads the disc and fails only there, so the rest of that window's reads are left
+   out in every repeat and the others, such as the zone's control, go on; when it fails too,
+   the measurement stops. Either way its `status` is `stopped`, since planned reads are missing. Zones in audio tracks, which READ(10) does not read, are
    listed untimed.
 5. Storage: every read (its sector, the Q address the dump holds for it, its time and any error)
    and the record go into `archival/<name>.qseek.json` beside the dump, and the record into the

@@ -17,7 +17,7 @@ from unittest import mock
 from fakedrive import FakeDisc, FakeDrive
 from synthetic import SyntheticDisc, disc_subchannel, iso_image, write_subcode
 
-from dinorefurb_disc_archiver import backends, cli, dpmmeasure, pipeline, qseek
+from dinorefurb_disc_archiver import backends, cli, dpmmeasure, pipeline, qseek, scsi
 from dinorefurb_disc_archiver.cue import read_cue
 from dinorefurb_disc_archiver.disc import RAW_SECTOR, DiscError
 from dinorefurb_disc_archiver.dpmmeasure import DpmUnavailable, DriveError, TocEntry
@@ -134,6 +134,13 @@ class ScanTests(unittest.TestCase):
         self.assertIn(1000, misplaced)
         self.assertIn(1500, misplaced)
 
+    def test_a_subchannel_out_of_step_is_no_zone(self) -> None:
+        zones, misplaced = self.scan(extra={lba: lba + 1 for lba in range(1000, 1400)})
+        self.assertEqual([(z.first, z.end) for z in zones], [ZONE])
+        self.assertIn(1200, misplaced)
+        zones, _ = self.scan(extra={lba: lba + 11 for lba in range(1000, 1400)})
+        self.assertEqual([(z.first, z.end) for z in zones], [(1000, 1400), ZONE])
+
     def test_a_zone_in_an_audio_track_is_marked_as_audio(self) -> None:
         sheet = write_dump(self.dir)
         disc = read_cue(sheet)
@@ -166,6 +173,36 @@ class ScanTests(unittest.TestCase):
         # The window before the zone would lie 480 sectors after the other zone, so the one after
         # the zone is taken.
         self.assertEqual(qseek.find_control(disc, 3000, 3200, 200, misplaced, [own, other]), 3200 + qseek.CONTROL_MARGIN)
+
+    def test_a_control_window_lies_where_most_sectors_are_sound(self) -> None:
+        # The nearest window before the zone, 1800 to 1999, holds no sync: the one after the zone is taken.
+        sheet = write_dump(self.dir, unreadable=range(1500, 2000))
+        disc = read_cue(sheet)
+        path = sheet.with_suffix(".subcode")
+
+        def control() -> int:
+            file = open_subchannel(path, disc)
+            zones, misplaced = qseek.scan(file, disc)
+            drive = HuntingDrive()
+            result = qseek.measure(drive, drive.clock, disc, file, zones, misplaced, 1, silent_log)
+            return result.record["zones"][0]["controlWindow"]["first"]  # type: ignore[index]
+
+        self.assertEqual(control(), 3200 + qseek.CONTROL_MARGIN)
+        # With the Qs after the zone failing their CRC as well, a window further back is taken.
+        raw = bytearray(path.read_bytes())
+        first = (4000 + 45150) * 96
+        raw[first : first + 1000 * 96] = bytes(1000 * 96)
+        path.write_bytes(bytes(raw))
+        self.assertLess(control() + 200, 1500 + 51)
+
+    def test_a_sector_without_user_data_of_the_track_mode_is_not_readable(self) -> None:
+        sheet = write_dump(self.dir, unreadable=())
+        disc = read_cue(sheet)
+        track = disc.tracks[0]
+        raw = bytearray(track.source.read_bytes())
+        raw[3005 * RAW_SECTOR + 15] = 2
+        track.source.write_bytes(bytes(raw))
+        self.assertEqual(qseek.readable(track, 3000, 3010), [s for s in range(3000, 3010) if s != 3005])
 
     def test_only_zones_a_run_fits_in_take_the_places_of_the_timed_ones(self) -> None:
         disc = read_cue(write_dump(self.dir))
@@ -243,6 +280,21 @@ class MeasureTests(unittest.TestCase):
         seeks = [r for r in result.reads if r["role"] == "seek"]
         self.assertTrue(seeks and all(r["lba"] == 0 for r in seeks))
 
+    def test_the_drive_spins_up_before_the_first_timed_read(self) -> None:
+        spin_up = 5_000_000_000
+
+        class StoppedDrive(HuntingDrive):
+            def read(self, lba: int) -> None:
+                if not self.read_sectors:
+                    self._advance(spin_up, self.period(lba))
+                super().read(lba)
+
+        drive = StoppedDrive()
+        result = self.measure(drive, repeats=1)
+        self.assertEqual(drive.read_sectors[: dpmmeasure.SPIN_UP_READS], [0] * dpmmeasure.SPIN_UP_READS)
+        self.assertEqual(len(drive.read_sectors), dpmmeasure.SPIN_UP_READS + len(result.reads))
+        self.assertTrue(all(r["ns"] < spin_up for r in result.reads))  # type: ignore[operator]
+
     def test_the_zone_and_the_control_take_turns_to_go_first(self) -> None:
         result = self.measure(HuntingDrive(), repeats=2)
         firsts = [next(r["window"] for r in result.reads if r["repeat"] == repeat) for repeat in (0, 1)]
@@ -265,6 +317,20 @@ class MeasureTests(unittest.TestCase):
         self.assertEqual(result.record["status"], "stopped")
         self.assertIn(f"{qseek.MAXIMUM_ERRORS_IN_A_ROW} reads in a row failed", str(result.record["reason"]))
         self.assertEqual(len(result.reads), qseek.MAXIMUM_ERRORS_IN_A_ROW)
+        self.assertIsNone(result.record["zones"][0]["timing"]["control"])  # type: ignore[index]
+
+    def test_a_zone_whose_reads_all_fail_leaves_the_control_timed(self) -> None:
+        drive = HuntingDrive(unreadable=range(*ZONE))
+        result = self.measure(drive, repeats=2)
+        self.assertEqual(result.record["status"], "stopped")
+        self.assertIn("failed in the zone at sector 3000, so the rest", str(result.record["reason"]))
+        # The zone is given up once, in the first repeat; its control is read in both.
+        zone = [r for r in result.reads if r["window"] == "zone"]
+        self.assertEqual([r["repeat"] for r in zone], [0] * qseek.MAXIMUM_ERRORS_IN_A_ROW)
+        control = [r for r in result.reads if r["window"] == "control"]
+        self.assertEqual({r["repeat"] for r in control}, {0, 1})
+        self.assertEqual(result.record["zones"][0]["timing"]["control"]["run"]["errors"], 0)  # type: ignore[index]
+        self.assertEqual(len(control), 2 * (qseek.RUNS_PER_WINDOW * len(qseek.RUN_PATTERN) + 6))
 
     def test_the_time_limit_stops_the_measurement_and_keeps_the_reads(self) -> None:
         result = self.measure(HuntingDrive(hunt=qseek.TIME_LIMIT_NS / 30))
@@ -335,6 +401,14 @@ class RipTests(unittest.TestCase):
             formats=["iso"],
         )
         self.assertEqual(again["source"]["qSeek"], {"status": "besideSource", "file": "Game.qseek.json", "measurement": record})  # type: ignore[index]
+        # One that cannot be read does not stop the convert.
+        (self.out / "archival" / "Game.qseek.json").write_text("{", encoding="utf-8")
+        damaged = pipeline.archive(
+            output=self.dir / "damaged", profile=BUILTIN_PROFILES["any"], log=silent_log, image=self.out / "archival" / "Game.cue",
+            formats=["iso"],
+        )["source"]["qSeek"]  # type: ignore[index]
+        self.assertEqual((damaged["status"], damaged["measurement"]), ("besideSource", None))  # type: ignore[index]
+        self.assertIn("cannot be read as a Q timing", damaged["reason"])  # type: ignore[index]
 
     def test_never_skips_the_reads_and_lists_the_zones(self) -> None:
         record = self.rip(qseek_mode="never")["source"]["qSeek"]
@@ -454,6 +528,12 @@ class SenseTests(unittest.TestCase):
     def test_a_drive_error_carries_its_sense_or_none(self) -> None:
         self.assertIsNone(DriveError("failed").sense)
         self.assertEqual(DriveError("failed", sense=MEDIUM_ERROR).sense, MEDIUM_ERROR)
+
+    def test_only_sense_data_the_drive_returned_is_read(self) -> None:
+        returned = bytearray(scsi.SENSE_BYTES)
+        self.assertIsNone(scsi.sense_code(bytes(returned)))
+        returned[0], returned[2], returned[12], returned[13] = 0xF0, 0x03, 0x11, 0x05
+        self.assertEqual(scsi.sense_code(bytes(returned)), MEDIUM_ERROR)
 
 
 if __name__ == "__main__":
