@@ -1,16 +1,21 @@
 """CloneCD images: a ``.ccd`` table of contents, the whole disc in ``.img`` and its subchannel in ``.sub``.
 
-The subchannel written here is generated from the table of contents: P marks pregaps and Q
-carries each sector's track, index and times with a valid CRC. It is not a subchannel read from
-the disc, and every report says so.
+The ``.sub`` holds the subchannel read from the disc when the source has it (see
+``subchannel``). Otherwise it is generated from the table of contents: P marks pregaps and Q
+carries each sector's track, index and times with a valid CRC. A generated subchannel is not
+one read from the disc, and every report says so.
 """
 
 from __future__ import annotations
 
 import re
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from .disc import MSF_OFFSET, RAW_SECTOR, Disc, DiscError, SessionGap, Track, bcd, msf, session_gap
+
+if TYPE_CHECKING:
+    from .subchannel import SubchannelFile
 
 SUBCHANNEL_BYTES = 96
 # The shortest pregap of a session's first track: two seconds, as track 1 has. DiscImageCreator
@@ -192,26 +197,37 @@ def render_ccd(disc: Disc) -> str:
     return "\n".join(lines) + "\n"
 
 
-def write_ccd(disc: Disc, directory: Path, name: str) -> list[Path]:
+def image_ranges(disc: Disc) -> list[tuple[int, int]]:
+    """The disc sectors the image holds, as ``[first, stop)`` disc LBA ranges, one per track in
+    the image's order. A data pregap no source stored is left out of the image. Only the first
+    track of a later session may have one, and the table of contents then places INDEX 01 after it."""
+    return [(track.start if track.pregap_writable else track.index1, track.end) for track in disc.tracks]
+
+
+def write_ccd(disc: Disc, directory: Path, name: str, read: SubchannelFile | None = None) -> list[Path]:
     """Write ``name.ccd``, ``name.img`` and ``name.sub`` and return their paths.
 
     The image holds each track's sectors back to back; the lead-out and lead-in between sessions
-    hold none and are left out, as CloneCD and DiscImageCreator leave them out.
+    hold none and are left out, as CloneCD and DiscImageCreator leave them out. The ``.sub`` holds
+    the subchannel ``read`` from the disc for the same sectors, or one generated from the table
+    of contents without it.
     """
     ccd, img, sub = (directory / f"{name}{ext}" for ext in (".ccd", ".img", ".sub"))
     with img.open("wb") as image, sub.open("wb") as channel:
-        for track in disc.tracks:
-            # A data pregap no source stored is left out of the image. Only the first track of a
-            # later session may have one, and the table of contents then places INDEX 01 after it.
-            first = -track.pregap if track.pregap_writable else 0
+        for track, (start, end) in zip(disc.tracks, image_ranges(disc), strict=True):
+            first = start - track.index1
             image_written = 0
             for chunk in track.iter_raw(first, track.length):
                 image.write(chunk)
                 image_written += len(chunk) // RAW_SECTOR
             if image_written != track.length - first:
                 raise DiscError(f"track {track.number} produced {image_written} sectors")
-            for block in range(track.index1 + first, track.end, 4096):
-                stop = min(block + 4096, track.end)
+            if read is not None:
+                for chunk in read.iter_deinterleaved(start, end):
+                    channel.write(chunk)
+                continue
+            for block in range(start, end, 4096):
+                stop = min(block + 4096, end)
                 channel.write(b"".join(subchannel(track, lba) for lba in range(block, stop)))
     ccd.write_text(render_ccd(disc), encoding="ascii", newline="\r\n")
     return [ccd, img, sub]

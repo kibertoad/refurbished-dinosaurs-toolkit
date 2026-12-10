@@ -12,6 +12,7 @@ from pathlib import Path
 from . import ccd, isofs, mds, nrg, tools
 from .cue import CueFile, opening_address, render_cue, write_cue
 from .disc import COOKED_SECTOR, RAW_SECTOR, Disc, DiscError, NotDataSector, Track, block_data, describe_ranges, session_gap
+from .subchannel import SUB_SUFFIX
 from .tools import Log
 
 
@@ -57,7 +58,8 @@ FORMATS: tuple[Format, ...] = (
         "bincue-split",
         "BIN/CUE, one file per track",
         "The Redump layout: every raw sector of every track, pregaps included, one .bin per track. When the disc "
-        "has DPM data, an Alcohol 120% .mds descriptor beside the cue sheet names the same .bin files and holds it.",
+        "has DPM data, an Alcohol 120% .mds descriptor beside the cue sheet names the same .bin files and holds it. "
+        "When the source has the subchannel read from the disc (a redumper dump), a .sub beside the cue sheet holds it.",
         complete=True,
         holds=CUE_METADATA,
         holder="a cue sheet",
@@ -74,7 +76,8 @@ FORMATS: tuple[Format, ...] = (
     Format(
         "ccd",
         "CloneCD (.ccd/.img/.sub)",
-        "Every raw sector in .img; the .sub subchannel is generated from the table of contents. The archiver writes "
+        "Every raw sector in .img; the .sub holds the subchannel read from the disc when the source has it (a "
+        "redumper dump), and otherwise one generated from the table of contents. The archiver writes "
         "the catalog number, FLAGS and indexes into the .ccd, and no ISRC codes or CD-Text.",
         complete=True,
         holds=frozenset({"catalog", "flags", "indexes"}),
@@ -179,6 +182,10 @@ class Output:
     # For game-dir: each file as a build entry lists it, with ``path``, ``format`` for an audio
     # track, ``size`` and ``xxh3``.
     listing: list[dict[str, object]] = field(default_factory=list)
+    # For bincue-split and ccd: the ``.sub`` file (``file``), its ``layout``, the ``sectors`` it
+    # holds and what they cover, and its ``origin``: ``read`` from the disc or ``generated`` from
+    # the table of contents. None when the copy has no subchannel file.
+    subchannel: dict[str, object] | None = None
 
     @property
     def descriptor(self) -> Path | None:
@@ -292,6 +299,20 @@ def write_bincue_split(disc: Disc, directory: Path, name: str) -> Output:
     write_cue(sheet, render_cue(disc, cue_files))
     notes = [*_virtual_pregap_notes(disc), *_cue_gap_notes(disc)]
     written = [sheet, *files]
+    record = None
+    if disc.subchannel_file is not None:
+        # Under the sheet's name, where rust-dos and other readers of a cue sheet look for it,
+        # one deinterleaved entry per disc sector from 0 to the last lead-out.
+        sub = directory / f"{name}{SUB_SUFFIX}"
+        sectors = disc.subchannel_file.write(sub, [(0, disc.total_sectors)])
+        written.append(sub)
+        record = {"file": sub, "layout": "deinterleaved", "sectors": sectors, "covers": "disc", "origin": "read"}
+        notes.append(
+            f"{sub.name} holds the subchannel read from the disc ({disc.subchannel_file.path.name}), deinterleaved as "
+            "CloneCD stores it: one 96-byte entry per sector, P to W, from sector 0 to the lead-out"
+            + (", the gaps between sessions included" if len(disc.sessions) > 1 else "")
+            + ". A reader that takes subchannel beside a cue sheet, such as rust-dos, finds it under the sheet's name."
+        )
     if disc.dpm is not None:
         if len(disc.sessions) == 1:
             written.append(mds.write_descriptor(disc, directory / f"{name}.mds", placements))
@@ -307,7 +328,7 @@ def write_bincue_split(disc: Disc, directory: Path, name: str) -> Output:
                 "The disc has DPM data, but no .mds descriptor was written beside the cue sheet: the archiver's "
                 "descriptors hold one session, and the disc has several."
             )
-    return Output("bincue-split", directory, sheet, written, notes)
+    return Output("bincue-split", directory, sheet, written, notes, subchannel=record)
 
 
 def write_bincue(disc: Disc, directory: Path, name: str) -> Output:
@@ -327,7 +348,7 @@ def write_bincue(disc: Disc, directory: Path, name: str) -> Output:
 
 
 def write_ccd(disc: Disc, directory: Path, name: str) -> Output:
-    """A CloneCD image with a subchannel generated from the table of contents."""
+    """A CloneCD image with the subchannel read from the disc, or one generated from the table of contents."""
     _need_raw(disc, "CloneCD")
     for track in disc.tracks:
         if track.pregap and not track.pregap_writable and not ccd.opens_later_session(disc, track):
@@ -341,19 +362,31 @@ def write_ccd(disc: Disc, directory: Path, name: str) -> Output:
             f"and the pregaps of tracks {ambiguous}, some stored in the source and some not, make up that size in more "
             "than one way, so the image could not be read back. BIN/CUE gives each one."
         )
-    files = ccd.write_ccd(disc, directory, name)
-    notes = [
-        "The .sub subchannel is generated from the table of contents (P marks pregaps, Q carries "
-        "positions); it was not read from the disc.",
-        *_virtual_pregap_notes(disc, "the table of contents places the track's INDEX 01 after it"),
-    ]
+    read = disc.subchannel_file
+    files = ccd.write_ccd(disc, directory, name, read)
+    sectors = sum(stop - first for first, stop in ccd.image_ranges(disc))
+    if read is not None:
+        origin = f"The .sub holds the subchannel read from the disc ({read.path.name}) for each sector the image holds."
+    else:
+        origin = (
+            "The .sub subchannel is generated from the table of contents (P marks pregaps, Q carries "
+            "positions); it was not read from the disc."
+        )
+    notes = [origin, *_virtual_pregap_notes(disc, "the table of contents places the track's INDEX 01 after it")]
     if len(disc.sessions) > 1:
         notes.append(
             "The table of contents has each session's A0, A1 and A2 entries and its tracks, with the gap between "
             "sessions; it has no mode 5 (B0, C0) entries, which the source did not give."
         )
     notes += _metadata_notes(disc, "ccd")
-    return Output("ccd", directory, files[0], files, notes)
+    record = {
+        "file": files[2],
+        "layout": "deinterleaved",
+        "sectors": sectors,
+        "covers": "image",
+        "origin": "generated" if read is None else "read",
+    }
+    return Output("ccd", directory, files[0], files, notes, subchannel=record)
 
 
 def metadata_losses(disc: Disc, identifier: str) -> list[str]:

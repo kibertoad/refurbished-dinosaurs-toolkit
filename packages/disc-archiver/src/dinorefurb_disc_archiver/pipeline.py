@@ -25,7 +25,7 @@ from pathlib import Path
 
 import xxhash
 
-from . import cdda, ccd, dataerrors, dpmmeasure, isofs, mds, nrg, redump, tools
+from . import cdda, ccd, dataerrors, dpmmeasure, isofs, mds, nrg, redump, subchannel, tools
 from .cue import read_cue, read_cue_metadata, read_iso
 from .disc import (
     RAW_SECTOR,
@@ -88,7 +88,9 @@ def open_source(path: Path, work: Path, log: Log) -> Iterator[Disc]:
     """Open a cue sheet, ISO, CloneCD, CHD, Alcohol 120% or Nero image as a Disc. A CHD is unpacked under ``work``.
 
     A cue sheet takes the DPM data of the measurement beside it (``<name>.dpm.json``, see
-    ``dpm.sidecar_path``), as a drive's dump keeps it, and an Alcohol 120% image its own.
+    ``dpm.sidecar_path``), as a drive's dump keeps it, and an Alcohol 120% image its own. It also
+    takes the subchannel file beside it, redumper's ``<name>.subcode`` or a deinterleaved
+    ``<name>.sub`` (see :func:`attach_subchannel`).
     """
     suffix = path.suffix.lower()
     if suffix == ".cue":
@@ -96,6 +98,7 @@ def open_source(path: Path, work: Path, log: Log) -> Iterator[Disc]:
         sidecar = sidecar_path(path)
         if sidecar.is_file():
             disc.dpm = read_sidecar(sidecar)
+        attach_subchannel(disc, path, log)
         yield disc
     elif suffix == ".iso":
         yield read_iso(path)
@@ -110,6 +113,25 @@ def open_source(path: Path, work: Path, log: Log) -> Iterator[Disc]:
             yield read_cue(sheet)
     else:
         raise DiscError(f"{path.name}: open a {', '.join(SOURCE_SUFFIXES)} file")
+
+
+def attach_subchannel(disc: Disc, sheet: Path, log: Log) -> None:
+    """Give ``disc`` the subchannel file beside its cue sheet ``sheet``: the first of
+    ``<name>.subcode`` and ``<name>.sub`` that :func:`subchannel.open_subchannel` accepts.
+
+    ``disc.subchannel_report`` records the accepted file, or the first refused one when none is
+    accepted, and stays None when there is no such file.
+    """
+    for candidate in subchannel.candidates(sheet):
+        try:
+            accepted = subchannel.open_subchannel(candidate, disc)
+        except subchannel.SubchannelRefused as refused:
+            log(f"subchannel: {refused.path.name} is not read: {refused.reason}")
+            disc.subchannel_report = disc.subchannel_report or refused.record()
+            continue
+        disc.subchannel_file = accepted
+        disc.subchannel_report = accepted.record()
+        return
 
 
 @contextmanager
@@ -501,11 +523,14 @@ def verify_output(output: Output, disc: Disc, reference: dict, work: Path, log: 
     result = Verification()
     kind = output.format
     copied_dpm: Dpm | None = None
+    copied_subchannel: str | None = None
     if kind in ("bincue-split", "bincue", "ccd", "chd", "mds", "nrg", "iso-wav"):
         with open_source(output.entry, work, log) as copy:
             found = fingerprint(copy)
             copied = Metadata.of(copy)
             copied_dpm = copy.dpm
+            if kind == "bincue-split" and copy.subchannel_file is not None:
+                copied_subchannel = copy.subchannel_file.sha256([(0, copy.total_sectors)])
         if kind == "iso-wav" and any(t["mode"] == "MODE2" for t in reference["tracks"]):
             # The cue sheet types the ISO as MODE1/2048: it holds the user data, not the sector mode.
             found["tracks"] = [
@@ -581,7 +606,31 @@ def verify_output(output: Output, disc: Disc, reference: dict, work: Path, log: 
                 result.differences.append("the DPM data differs from the source")
         else:
             result.not_compared.append(f"the DPM data, which {format_by_id(kind).holder or f'the {kind} format'} does not hold")
+    _verify_subchannel(output, disc, copied_subchannel, result)
     return result
+
+
+def _verify_subchannel(output: Output, disc: Disc, copied: str | None, result: Verification) -> None:
+    """Compare the subchannel read from the disc with the one the copy holds: for ``bincue-split``
+    the ``.sub`` read back beside its cue sheet (``copied``, its SHA-256), for ``ccd`` its ``.sub``
+    file over the image's sectors. Other formats list it as not compared."""
+    source = disc.subchannel_file
+    if source is None:
+        return
+    if output.format == "bincue-split":
+        result.compared.append(f"the subchannel read from the disc, in {output.entry.stem}{subchannel.SUB_SUFFIX}")
+        if copied is None:
+            result.differences.append(f"{output.entry.stem}{subchannel.SUB_SUFFIX} is not read back beside the cue sheet")
+        elif copied != source.sha256([(0, disc.total_sectors)]):
+            result.differences.append("the subchannel differs from the one read from the disc")
+    elif output.format == "ccd":
+        written = output.entry.with_suffix(subchannel.SUB_SUFFIX)
+        result.compared.append(f"the subchannel read from the disc, in {written.name}")
+        expected = source.sha256(ccd.image_ranges(disc))
+        if not written.is_file() or hashlib.sha256(written.read_bytes()).hexdigest() != expected:
+            result.differences.append(f"{written.name} differs from the subchannel read from the disc")
+    else:
+        result.not_compared.append(f"the subchannel read from the disc, which the {output.format} copy does not carry")
 
 
 def _verify_game_dir(output: Output, disc: Disc, reference: dict, result: Verification) -> None:  # type: ignore[type-arg]
@@ -699,6 +748,11 @@ def derive(
             output.notes.append(
                 "The source stores subchannel after each sector. The archiver skips it, so this copy does not carry it."
             )
+        if disc.subchannel_file is not None and identifier not in SUBCHANNEL_HOLDERS:
+            output.notes.append(
+                f"The source has the subchannel read from the disc ({disc.subchannel_file.path.name}), which this "
+                "format has no place for. " + _subchannel_holders(wanted, name)
+            )
         if disc.dpm is not None and identifier != "mds" and output.descriptor is None:
             output.notes.append(
                 "The source carries DPM data (where the sectors lie on the disc), which this format has no place for. "
@@ -714,6 +768,7 @@ def derive(
                 "files": [file_hashes(p, root) for p in output.files],
                 "notes": output.notes,
                 **({"listing": output.listing} if identifier == "game-dir" else {}),
+                **({"subchannel": _subchannel_record(output, root)} if identifier in SUBCHANNEL_HOLDERS else {}),
                 "verification": verification.as_json(),
             }
         )
@@ -744,6 +799,26 @@ def derive(
     return manifest
 
 
+# The formats that can hold the subchannel read from the disc.
+SUBCHANNEL_HOLDERS = ("bincue-split", "ccd")
+
+
+def _subchannel_holders(wanted: list[str], name: str) -> str:
+    """Which of the copies asked for hold the subchannel read from the disc, for the note of a copy that does not."""
+    holders = [f"{identifier}/{name}{subchannel.SUB_SUFFIX}" for identifier in SUBCHANNEL_HOLDERS if identifier in wanted]
+    if not holders:
+        return "No copy written here holds it; convert the source with --format bincue-split or ccd to make one that does."
+    return f"{' and '.join(holders)} {'hold' if len(holders) > 1 else 'holds'} it."
+
+
+def _subchannel_record(output: Output, root: Path) -> dict[str, object] | None:
+    """The output's ``subchannel``: its ``.sub`` file and where its entries come from, or None
+    for a ``bincue-split`` copy without one."""
+    if output.subchannel is None:
+        return None
+    return {"file": output.subchannel["file"].relative_to(root).as_posix(), **{k: v for k, v in output.subchannel.items() if k != "file"}}
+
+
 def _dpm_holders(disc: Disc, wanted: list[str], name: str) -> str:
     """Which of the copies asked for hold the disc's DPM data, for the note of a copy that does not."""
     if len(disc.sessions) != 1:
@@ -764,8 +839,9 @@ def _redump(dat: redump.Dat, root: Path, outputs: list[dict], unavailable: list[
     if split is None:
         reason = next((u["reason"] for u in unavailable if u["format"] == "bincue-split"), "it was not written")
         return redump.not_compared(dat, f"bincue-split, the layout Redump lists, could not be written: {reason}")
-    # The descriptor written beside the cue sheet of a disc with DPM data is no track file.
-    sheet, *tracks = (f for f in split["files"] if not str(f["path"]).lower().endswith(".mds"))
+    # The descriptor written beside the cue sheet of a disc with DPM data, and the subchannel
+    # file, are no track files.
+    sheet, *tracks = (f for f in split["files"] if not str(f["path"]).lower().endswith((".mds", subchannel.SUB_SUFFIX)))
     return redump.compare(dat, sheet, (root / sheet["path"]).read_bytes(), tracks, disc.track_kinds)
 
 
@@ -1093,6 +1169,7 @@ def archive(
             "dataErrors": ripped.data_errors,
             "discAnalysis": analysis,
             "dpm": None,
+            "subchannel": None,
         }
     else:
         assert image is not None
@@ -1107,8 +1184,11 @@ def archive(
             "dataErrors": None,
             "discAnalysis": None,
             "dpm": None,
+            "subchannel": None,
         }
     with open_source(dump, output, log) as disc:
+        source["subchannel"] = disc.subchannel_report
+        _log_subchannel(disc, log)
         raw = all(t.storage != "cooked" for t in disc.tracks)
         wanted = list(resolve_formats(formats if formats is not None else [RECOMMENDED], profile, disc.layout, raw))
         if drive is not None:
@@ -1143,6 +1223,21 @@ def archive(
                     "holds no DPM data, so the copies lack the data the protection checks."
                 )
         return derive(disc, output, name, wanted, profile, log, source, unread, loaded)
+
+
+def _log_subchannel(disc: Disc, log: Log) -> None:
+    """Say which subchannel file the copies carry, and which tracks have Qs that give another
+    sector's address."""
+    found = disc.subchannel_file
+    if found is None:
+        return
+    log(f"subchannel: {found.path.name} holds the subchannel read from the disc; bincue-split and ccd carry it.")
+    for track in found.tracks:
+        if track.elsewhere:
+            log(
+                f"subchannel: {track.elsewhere} sectors of track {track.track} have a Q that gives another sector's "
+                "address. Some protections master them so; the copies keep them as read."
+            )
 
 
 DPM_MODES = ("auto", "always", "never")

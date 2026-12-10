@@ -45,7 +45,45 @@ Reading the disc (`--backend`):
 
 Asking for `--backend redumper` downloads it the same way, but fails rather than falling back.
 The backend's own files (redumper's `.scram`, `.subcode`, `.toc` and `.log`, for example) are
-kept unchanged in the `archival` folder.
+kept unchanged in the `archival` folder. The subchannel redumper read goes into the
+`bincue-split` and `ccd` copies as well (see [Subchannel](#subchannel)).
+
+### Subchannel
+
+redumper reads each sector's 96 bytes of subchannel and keeps them in `archival/<name>.subcode`:
+raw, interleaved as the drive returns them, from the lead-in (45,150 sectors before sector 0) to
+past the lead-out. Some protections master Q frames whose address is not the sector's own, which
+the `.bin` files cannot hold. The archiver takes that file beside the dump's cue sheet and writes it
+into two copies:
+
+- `bincue-split/<name>.sub`, under the cue sheet's name: deinterleaved as CloneCD and
+  DiscImageCreator store it (each sector's P, then Q, then R to W, 12 bytes each), one entry per
+  sector from sector 0 to the last lead-out, with the gaps between sessions of a multisession disc
+  included. A reader that looks for subchannel beside a cue sheet finds it there; rust-dos reads it,
+  and a CloneCD reader (CDEmu, Mednafen, IsoBuster) reads the same layout beside a
+  `.ccd`. The lead-in and the lead-out stay only in `archival`.
+- `ccd/<name>.sub`, which then holds the subchannel read from the disc for each sector of the
+  image in place of one generated from the table of contents.
+
+The subchannel is never made up for these copies: a dump from cdrdao, the data track copy or an
+image without a subchannel file gets no `bincue-split/<name>.sub`, and its `ccd` copy keeps the
+generated subchannel, labelled as such. The other formats have no place for it: each one's notes
+say which copy holds it, and its verification lists it under `notCompared`.
+
+`convert` and `check` take the subchannel from a file beside a cue sheet, named as the sheet:
+redumper's `<name>.subcode` first, then a deinterleaved `<name>.sub` (DiscImageCreator's, or a
+`bincue-split` copy's). So `convert` of `archival/<name>.cue` from a rip made before the archiver
+wrote the `.sub` makes it now, without the disc. A `.sub` beside a `.ccd` is not read, since the
+archiver's own CloneCD images may hold a generated one.
+
+A file is taken only when it is the disc's in the layout its name says. Its size has to be whole
+96-byte entries reaching the last lead-out, and the Q frames whose CRC holds have to give their own
+sector's address more often than another one, with no track whose addressed Qs all give other
+addresses. A file of another disc, a file in the other layout, or one shifted by some sectors fails
+that. A refused file is logged, recorded in `source.subchannel` with the reason, and left out of
+every copy. Q frames that give another sector's address, as some protections master them, are kept
+as read, and `source.subchannel.tracks` counts them per track. redumper's
+`subchannelShift` correction is not applied: the file holds what the drive returned.
 
 ### Drives redumper does not list
 
@@ -154,9 +192,9 @@ Writing the copy (`--format`, repeat for several):
 
 | Format | Files | Holds |
 |---|---|---|
-| `bincue-split` | one `.bin` per track and a `.cue` | Every raw sector, pregaps included: the Redump layout. The sheet keeps the source sheet's `CATALOG`, CD-Text (`TITLE`, `PERFORMER`, `SONGWRITER`), `ISRC`, `FLAGS` and sessions in the line order redumper writes, so a redumper dump's sheet is written back byte for byte. When the source has [DPM data](#data-positions-dpm), `<name>.mds` beside the sheet is an Alcohol 120% descriptor of the same `.bin` files that holds it: a few KB for the tracks and about 24 KB of DPM data for a full CD, with no second copy of the sectors. A reader that times reads by DPM (rust-dos, CDEmu) opens the `.mds` instead of the `.cue`. |
+| `bincue-split` | one `.bin` per track and a `.cue`, and a `.sub` when the source has a subchannel | Every raw sector, pregaps included: the Redump layout. The sheet keeps the source sheet's `CATALOG`, CD-Text (`TITLE`, `PERFORMER`, `SONGWRITER`), `ISRC`, `FLAGS` and sessions in the line order redumper writes, so a redumper dump's sheet is written back byte for byte. When the source has the [subchannel](#subchannel) read from the disc (a redumper dump), `<name>.sub` beside the sheet holds it deinterleaved from sector 0, 96 bytes a sector (about 32 MB for a full CD). When the source has [DPM data](#data-positions-dpm), `<name>.mds` beside the sheet is an Alcohol 120% descriptor of the same `.bin` files that holds it: a few KB for the tracks and about 24 KB of DPM data for a full CD, with no second copy of the sectors. A reader that times reads by DPM (rust-dos, CDEmu) opens the `.mds` instead of the `.cue`. |
 | `bincue` | one `.bin` and a `.cue` | The same in one file. Read by most tools and by the toolkit's `OriginalContentSource`. |
-| `ccd` | `.ccd`, `.img`, `.sub` | Every raw sector; the subchannel is generated from the table of contents, not read from the disc. The archiver writes the catalog number, the indexes and the FLAGS a track's control field carries into the `.ccd`, and no ISRC codes or CD-Text. |
+| `ccd` | `.ccd`, `.img`, `.sub` | Every raw sector. The `.sub` holds the [subchannel](#subchannel) read from the disc when the source has it (a redumper dump), and otherwise one generated from the table of contents, labelled as generated. The archiver writes the catalog number, the indexes and the FLAGS a track's control field carries into the `.ccd`, and no ISRC codes or CD-Text. |
 | `chd` | `.chd` | Every raw sector, compressed by MAME's `chdman`. Needs `chdman`. chdman releases up to MAME 0.289 store no sessions; see [Sessions](#sessions). A CHD holds no catalog number, ISRC codes, FLAGS, indexes after INDEX 01 or CD-Text. |
 | `mds` | `.mds`, `.mdf` | Every raw sector, without subchannel, with a version 1 Alcohol 120% descriptor. The descriptor holds the FLAGS a track's control field carries and the [DPM data](#data-positions-dpm) when the source has it, and has no place for the catalog number, ISRC codes, indexes after INDEX 01 or CD-Text. Unavailable for a disc of several sessions. |
 | `nrg` | `.nrg` | Every raw sector in a version 2 Nero disc-at-once image, with the catalog number, ISRC codes, indexes and the FLAGS a track's control field carries, without CD-Text. Track 1's 150-sector pregap before LBA 0, which the layout stores, is written as zero bytes. Unavailable for a disc of several sessions. |
@@ -307,7 +345,8 @@ Exit codes: `0` done and verified, `1` failed, `2` usage error or notice not acc
 `--dat <file>` on `rip`, `convert` and `check` compares the copy with a DAT you downloaded
 yourself from [redump.org](https://redump.org/downloads/): the `.dat` file, or the `.zip` the site
 serves holding one `.dat`. The archiver never downloads a DAT. `rip` and `convert` also write
-`bincue-split`, the layout Redump lists, and compare its files; `check` compares the `.cue` it is
+`bincue-split`, the layout Redump lists, and compare its cue sheet and track files (a Redump entry
+lists no `.sub` or `.mds`, so those beside the sheet are not compared); `check` compares the `.cue` it is
 given and the track files it names. `check` refuses other inputs, and a cue sheet of another layout
 (several tracks in one file, an ISO or WAVE file, a pregap no file holds), whose files could not
 match the DAT's. The comparison and its outcome are
@@ -384,6 +423,8 @@ My Game/
   archival/      the backend's dump, as it wrote it (rip only)
     offset-corrected/   the cdrdao dump with its audio corrected (rip with --read-offset only)
     My Game.dpm.json    the DPM measurement (rip, when one ran, or disc-archiver dpm)
+  bincue-split/  My Game.cue, My Game (Track N).bin, My Game.sub (the subchannel, when the
+                 source has one), My Game.mds (with DPM data), PERSONAL-ARCHIVE-ONLY.txt
   bincue/        My Game.cue, My Game.bin, PERSONAL-ARCHIVE-ONLY.txt
   iso/           My Game.iso, PERSONAL-ARCHIVE-ONLY.txt
   files/         My Game/ (the disc's files), PERSONAL-ARCHIVE-ONLY.txt
@@ -492,11 +533,20 @@ My Game/
   - `skipped`: `--dpm never` kept a triggered measurement from running.
 
   For `convert`, `dpm` is null, or `status` `fromSource` with `startSector`, `resolution` and `entries` when the source carries DPM data. A cue sheet with a `.dpm.json` beside it adds `measurement`, the `dpm` record of the rip or `disc-archiver dpm` run that wrote the file; when that measurement holds no data (it was `refused`), `status` is `notInSource` with only `measurement`, so the converted copy still records that it lacks DPM data a protection checks.
+  `subchannel` is the [subchannel](#subchannel) file beside the cue sheet the copies were written
+  from, null when there is none (always for cdrdao, the data track copy and images other than cue
+  sheets). It holds `file` (its name), `layout` (`redumper`, raw and interleaved, or
+  `deinterleaved`), `firstSector` (the disc LBA of its first entry: -45150 for redumper's, 0 for a
+  `.sub`), `sectors` (its entries) and `status`. `read` adds `tracks`: for each track, from its
+  INDEX 00 to its end, the sectors whose Q has a good CRC and gives the sector's own address
+  (`inPlace`) or another one (`elsewhere`), whose Q fails its CRC (`crcFailing`, a read error or a
+  mark a protection pressed) and whose Q is a catalog number or ISRC frame (`otherModes`).
+  `refused` adds `reason`, and no copy carries the file.
 - `profile.checks`: each expectation of the profile and what the disc showed.
 - `outputs`: each format's files, with size, CRC32, MD5, SHA-1 and SHA-256 (the hashes disc
   databases such as Redump list, which `--dat` compares) and XXH3-128 (`xxh3`), what the
-  format leaves out or generates (`notes`), for `game-dir` the `listing` of its files, and its
-  `verification`. Each disc image format is read back and compared by its layout and content
+  format leaves out or generates (`notes`), for `game-dir` the `listing` of its files, for
+  `bincue-split` and `ccd` their `subchannel` (below), and its `verification`. Each disc image format is read back and compared by its layout and content
   hashes, and by the catalog number, ISRC codes, FLAGS, indexes after INDEX 01 and CD-Text it
   holds, each of which is compared when the source or the copy has it (a copy that drops, changes
   or adds one differs). The cue sheets of `bincue-split`, `bincue` and the `iso-*` formats hold
@@ -511,6 +561,14 @@ My Game/
     codes, FLAGS, indexes or CD-Text of the formats above that do not carry them (an `iso`
     lists the catalog number, the CD-Text and its data track's own items).
   - `mismatched`: `differences` says what differs.
+
+  `subchannel`, on `bincue-split` and `ccd`, is the copy's `.sub`: `file` (its path, hashed with the
+  other files in `files`), `layout` (`deinterleaved`), `sectors`, `covers` (`disc`: one entry per
+  sector from 0 to the last lead-out, gaps between sessions included; `image`: one per sector the
+  `.img` holds, in its order) and `origin` (`read` from the disc, or `generated` from the table of
+  contents). It is null on a `bincue-split` copy whose source has no subchannel. A `.sub` that
+  holds the subchannel read from the disc is compared entry for entry with the source's: a
+  `bincue-split` copy's is read back beside its cue sheet.
 - `unavailable`: formats that could not be made from this source, and why. A plain ISO has no raw
   sectors, so no BIN/CUE, CloneCD, CHD, MDS or NRG can be made from it. An NRG file holds a
   catalog number of 13 digits and ISRC codes of 12 letters and digits; a source with other values
@@ -786,8 +844,9 @@ The supported imports are the names in `dinorefurb_disc_archiver.__all__`.
   readers, not by Alcohol 120%, DAEMON Tools or Nero.
 - `data-copy` stops at the first sector that still fails after five reads. Nothing stands in for
   an unread sector.
-- The CloneCD subchannel is generated, not read: it carries no copy-protection marks. Use the
-  redumper dump in `archival` when they matter.
+- Without a subchannel read from the disc, the CloneCD subchannel is generated: it carries no
+  copy-protection marks. The `.sub` copies hold no lead-in or lead-out; `archival/<name>.subcode`
+  keeps them.
 - Drives are listed on Windows and Linux. On macOS, give `--drive` as redumper names it.
 - DPM is measured on Windows only, over the first data track, and written only into `mds`. An
   MDS image's DPM table is read for its first DPM block; others are skipped.

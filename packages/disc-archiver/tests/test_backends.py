@@ -35,7 +35,8 @@ from dinorefurb_disc_archiver.profile import BUILTIN_PROFILES
 # and info steps of a protected disc to the disc run's log, and makes "hash" and "info" log their
 # steps of that disc; without it they log the info step of an unprotected one. STAND_IN_INFO_FAILS
 # makes "info" fail. STAND_IN_PVD_USE, hex bytes, starts the application use field of the dump's
-# primary volume descriptor with them when STAND_IN_ERRORS is set.
+# primary volume descriptor with them when STAND_IN_ERRORS is set. STAND_IN_SUBCODE makes the disc
+# run leave a .subcode of the disc beside its cue sheet, as redumper does.
 FAKE_REDUMPER = """\
 #!{python}
 import json, os, sys
@@ -113,7 +114,12 @@ if errors:
     sys.exit(4)
 exit_code = int(os.environ.get("STAND_IN_EXIT", "0"))
 if not exit_code:
-    SyntheticDisc(iso_image()).write_split(folder, name)
+    sheet = SyntheticDisc(iso_image()).write_split(folder, name)
+    if os.environ.get("STAND_IN_SUBCODE"):
+        from synthetic import disc_subchannel, write_subcode
+        from dinorefurb_disc_archiver.cue import read_cue
+        disc = read_cue(sheet)
+        write_subcode(sheet, disc_subchannel([(t.number, t.start, t.end) for t in disc.tracks], disc.total_sectors))
 sys.exit(exit_code)
 """
 
@@ -211,6 +217,7 @@ class ProgramBackendTests(unittest.TestCase):
                     "warnings": [],
                 },
                 "dpm": None,
+                "subchannel": None,
             },
         )
         self.assertEqual([o["format"] for o in manifest["outputs"]], ["bincue"])  # type: ignore[union-attr]
@@ -473,6 +480,17 @@ class ProgramBackendTests(unittest.TestCase):
         manifest = archive(output=out, profile=BUILTIN_PROFILES["any"], log=silent_log, drive="E:", formats=["reference"])
         self.assertEqual(manifest["source"]["backend"], "redumper")  # type: ignore[index]
         self.assertEqual([o["format"] for o in manifest["outputs"]], ["bincue-split", "files"])  # type: ignore[union-attr]
+
+    def test_a_reference_copy_carries_the_subchannel_redumper_read(self) -> None:
+        os.environ["STAND_IN_SUBCODE"] = "1"
+        out = self.dir / "out"
+        manifest = archive(output=out, profile=BUILTIN_PROFILES["any"], log=silent_log, drive="E:", name="Game", formats=["reference"])
+        self.assertEqual(manifest["source"]["subchannel"]["file"], "Game.subcode")  # type: ignore[index]
+        self.assertEqual(manifest["source"]["subchannel"]["status"], "read")  # type: ignore[index]
+        split = manifest["outputs"][0]  # type: ignore[index]
+        self.assertEqual(split["subchannel"]["file"], "bincue-split/Game.sub")
+        self.assertEqual(split["verification"]["status"], "matched")
+        self.assertTrue((out / "archival" / "Game.subcode").is_file())
 
     def test_a_reference_copy_does_not_fall_back_to_cdrdao(self) -> None:
         os.environ["DISC_ARCHIVER_REDUMPER"] = str(self.dir / "nowhere")
