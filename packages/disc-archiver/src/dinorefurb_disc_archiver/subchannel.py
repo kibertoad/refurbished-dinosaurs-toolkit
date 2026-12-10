@@ -11,11 +11,12 @@ of such a file are read:
   another, P's 12 bytes first, and the first entry is sector 0.
 
 The archiver writes the deinterleaved layout, the one CloneCD readers (CDEmu, Mednafen,
-IsoBuster) and rust-dos read. A subchannel file is accepted only when its Q
-addresses put the disc's sectors where the disc's tracks have them (see :func:`open_subchannel`),
-so a file of another disc, or one whose layout is not the one its name says, is refused. Q frames
-whose address differs from the sector's own, as some protections master them, are kept as read
-and counted.
+IsoBuster) and rust-dos read. A subchannel file is accepted only when its Q addresses put the
+disc's sectors where the disc's tracks have them (see :func:`open_subchannel`), so a file whose
+layout is not the one its name says, one shifted by some sectors, or one of a disc whose tracks
+lie elsewhere is refused. The Qs give positions only, so a file of another disc whose tracks
+cover the same sectors is taken. Q frames whose address differs from the sector's own, as some
+protections master them, are kept as read and counted.
 """
 
 from __future__ import annotations
@@ -167,17 +168,30 @@ class SubchannelFile:
 
 
 class SubchannelRefused(DiscError):
-    """A subchannel file that is not the disc's in the layout its name says, with the reason."""
+    """A subchannel file that is not the disc's in the layout its name says, with the reason.
 
-    def __init__(self, path: Path, layout: str, reason: str) -> None:
+    ``first`` is the disc LBA of the file's first entry in that layout, and ``entries`` its
+    count, None when its size is not whole entries.
+    """
+
+    def __init__(self, path: Path, layout: str, first: int, entries: int | None, reason: str) -> None:
         super().__init__(f"{path.name}: {reason}")
         self.path = path
         self.layout = layout
+        self.first = first
+        self.entries = entries
         self.reason = reason
 
     def record(self) -> dict[str, object]:
         """The manifest's ``source.subchannel`` for a refused file."""
-        return {"file": self.path.name, "layout": self.layout, "status": "refused", "reason": self.reason}
+        return {
+            "file": self.path.name,
+            "layout": self.layout,
+            "firstSector": self.first,
+            "sectors": self.entries,
+            "status": "refused",
+            "reason": self.reason,
+        }
 
 
 def candidates(sheet: Path) -> list[Path]:
@@ -209,8 +223,10 @@ def open_subchannel(path: Path, disc: Disc) -> SubchannelFile:
     Raises :class:`SubchannelRefused` when its size is not whole entries, it holds no entry for
     some of the disc's sectors from 0 to the last lead-out, or its Q addresses do not place the
     disc there: no Q gives an address, as many or more Qs give another sector's address than
-    their own, or every addressed Q of a track gives another sector's. A file of another disc, of
-    another layout, or of a disc of several sessions whose gaps differ from the disc's fails these.
+    their own, or every addressed Q of a track gives another sector's. A file of another layout,
+    one shifted by some sectors, a file of a disc whose tracks lie elsewhere, or one of a disc of
+    several sessions whose gaps differ from the disc's fails these. The Qs give positions only, so
+    a file of another disc whose tracks cover the same sectors passes.
     """
     suffix = path.suffix.lower()
     if suffix not in LAYOUTS:
@@ -218,14 +234,16 @@ def open_subchannel(path: Path, disc: Disc) -> SubchannelFile:
     layout, first = LAYOUTS[suffix]
     size = path.stat().st_size
     if size == 0 or size % ENTRY_BYTES:
-        raise SubchannelRefused(path, layout, f"its {size} bytes are not whole {ENTRY_BYTES}-byte entries")
+        raise SubchannelRefused(path, layout, first, None, f"its {size} bytes are not whole {ENTRY_BYTES}-byte entries")
     entries = size // ENTRY_BYTES
+
+    def refuse(reason: str) -> SubchannelRefused:
+        return SubchannelRefused(path, layout, first, entries, reason)
+
     if first + entries < disc.total_sectors:
-        raise SubchannelRefused(
-            path,
-            layout,
+        raise refuse(
             f"it holds {entries} entries from sector {first}, which end at sector {first + entries}, before the disc's "
-            f"last lead-out at {disc.total_sectors}",
+            f"last lead-out at {disc.total_sectors}"
         )
     probe = SubchannelFile(path, layout, first, entries, ())
     counts = {t.number: [0, 0, 0, 0] for t in disc.tracks}
@@ -251,10 +269,10 @@ def open_subchannel(path: Path, disc: Disc) -> SubchannelFile:
     in_place = sum(t.in_place for t in tracks)
     elsewhere = sum(t.elsewhere for t in tracks)
     if elsewhere and elsewhere >= in_place:
-        raise SubchannelRefused(path, layout, f"{elsewhere} Qs give another sector's address and only {in_place} their own")
+        raise refuse(f"{elsewhere} Qs give another sector's address and only {in_place} their own")
     if not in_place:
-        raise SubchannelRefused(path, layout, "no Q with a good CRC gives the address of its own sector")
+        raise refuse("no Q with a good CRC gives the address of its own sector")
     misplaced = [t.track for t in tracks if t.elsewhere and not t.in_place]
     if misplaced:
-        raise SubchannelRefused(path, layout, f"every addressed Q of track {misplaced[0]} gives another sector's address")
+        raise refuse(f"every addressed Q of track {misplaced[0]} gives another sector's address")
     return SubchannelFile(path, layout, first, entries, tracks)

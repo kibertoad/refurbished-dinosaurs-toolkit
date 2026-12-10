@@ -84,13 +84,13 @@ def check_name(name: str) -> str:
 
 
 @contextmanager
-def open_source(path: Path, work: Path, log: Log) -> Iterator[Disc]:
+def open_source(path: Path, work: Path, log: Log, *, read_subchannel: bool = True) -> Iterator[Disc]:
     """Open a cue sheet, ISO, CloneCD, CHD, Alcohol 120% or Nero image as a Disc. A CHD is unpacked under ``work``.
 
     A cue sheet takes the DPM data of the measurement beside it (``<name>.dpm.json``, see
     ``dpm.sidecar_path``), as a drive's dump keeps it, and an Alcohol 120% image its own. It also
     takes the subchannel file beside it, redumper's ``<name>.subcode`` or a deinterleaved
-    ``<name>.sub`` (see :func:`attach_subchannel`).
+    ``<name>.sub`` (see :func:`attach_subchannel`), unless ``read_subchannel`` is false.
     """
     suffix = path.suffix.lower()
     if suffix == ".cue":
@@ -98,7 +98,8 @@ def open_source(path: Path, work: Path, log: Log) -> Iterator[Disc]:
         sidecar = sidecar_path(path)
         if sidecar.is_file():
             disc.dpm = read_sidecar(sidecar)
-        attach_subchannel(disc, path, log)
+        if read_subchannel:
+            attach_subchannel(disc, path, log)
         yield disc
     elif suffix == ".iso":
         yield read_iso(path)
@@ -748,11 +749,6 @@ def derive(
             output.notes.append(
                 "The source stores subchannel after each sector. The archiver skips it, so this copy does not carry it."
             )
-        if disc.subchannel_file is not None and identifier not in SUBCHANNEL_HOLDERS:
-            output.notes.append(
-                f"The source has the subchannel read from the disc ({disc.subchannel_file.path.name}), which this "
-                "format has no place for. " + _subchannel_holders(wanted, name)
-            )
         if disc.dpm is not None and identifier != "mds" and output.descriptor is None:
             output.notes.append(
                 "The source carries DPM data (where the sectors lie on the disc), which this format has no place for. "
@@ -772,6 +768,15 @@ def derive(
                 "verification": verification.as_json(),
             }
         )
+    if disc.subchannel_file is not None:
+        # Added once every format is written, so the note names only the copies that hold it.
+        holders = _subchannel_holders([o["format"] for o in outputs], name)
+        for entry in outputs:
+            if entry["format"] not in SUBCHANNEL_HOLDERS:
+                entry["notes"].append(
+                    f"The source has the subchannel read from the disc ({disc.subchannel_file.path.name}), which this "
+                    f"format has no place for. {holders}"
+                )
     redump_report = None
     if dat is not None:
         redump_report = _redump(dat, root, outputs, unavailable, disc)
@@ -803,9 +808,9 @@ def derive(
 SUBCHANNEL_HOLDERS = ("bincue-split", "ccd")
 
 
-def _subchannel_holders(wanted: list[str], name: str) -> str:
-    """Which of the copies asked for hold the subchannel read from the disc, for the note of a copy that does not."""
-    holders = [f"{identifier}/{name}{subchannel.SUB_SUFFIX}" for identifier in SUBCHANNEL_HOLDERS if identifier in wanted]
+def _subchannel_holders(written: list[str], name: str) -> str:
+    """Which of the copies written hold the subchannel read from the disc, for the note of a copy that does not."""
+    holders = [f"{identifier}/{name}{subchannel.SUB_SUFFIX}" for identifier in SUBCHANNEL_HOLDERS if identifier in written]
     if not holders:
         return "No copy written here holds it; convert the source with --format bincue-split or ccd to make one that does."
     return f"{' and '.join(holders)} {'hold' if len(holders) > 1 else 'holds'} it."
@@ -1158,6 +1163,12 @@ def archive(
         # sheet opened below, or converted later, would take it.
         for stale in {sidecar_path(ripped.path), sidecar_path(dump)}:
             stale.unlink(missing_ok=True)
+        # Only redumper reads the subchannel. A subchannel file beside another backend's dump was
+        # left by an earlier copy into these folders, maybe of another disc, so it is not read.
+        read_subchannel = chosen.id == "redumper"
+        if not read_subchannel and dump.suffix.lower() == ".cue":
+            for left in subchannel.candidates(dump):
+                log(f"subchannel: {left.name} beside the dump was not written by {chosen.title}, so it is not read.")
         source: dict[str, object] = {
             "kind": "drive",
             "drive": drive,
@@ -1174,6 +1185,7 @@ def archive(
     else:
         assert image is not None
         dump = image
+        read_subchannel = True
         name = check_name(name or image.stem)
         source = {
             "kind": "image",
@@ -1186,7 +1198,7 @@ def archive(
             "dpm": None,
             "subchannel": None,
         }
-    with open_source(dump, output, log) as disc:
+    with open_source(dump, output, log, read_subchannel=read_subchannel) as disc:
         source["subchannel"] = disc.subchannel_report
         _log_subchannel(disc, log)
         raw = all(t.storage != "cooked" for t in disc.tracks)

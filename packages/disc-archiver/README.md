@@ -67,21 +67,27 @@ into two copies:
 
 The subchannel is never made up for these copies: a dump from cdrdao, the data track copy or an
 image without a subchannel file gets no `bincue-split/<name>.sub`, and its `ccd` copy keeps the
-generated subchannel, labelled as such. The other formats have no place for it: each one's notes
-say which copy holds it, and its verification lists it under `notCompared`.
+generated subchannel, labelled as such. A `rip` with cdrdao or the data track copy does not read a
+subchannel file left beside its dump by an earlier copy into the same folder, and logs that it
+skipped it. The other formats have no place for it: each one's notes say which of the copies
+written holds it, and its verification lists it under `notCompared`.
 
 `convert` and `check` take the subchannel from a file beside a cue sheet, named as the sheet:
 redumper's `<name>.subcode` first, then a deinterleaved `<name>.sub` (DiscImageCreator's, or a
 `bincue-split` copy's). So `convert` of `archival/<name>.cue` from a rip made before the archiver
-wrote the `.sub` makes it now, without the disc. A `.sub` beside a `.ccd` is not read, since the
-archiver's own CloneCD images may hold a generated one.
+wrote the `.sub` makes it now, without the disc. `check` prints what it took as `subchannel`, in
+the form of the manifest's `source.subchannel`, and does not compare the file with a manifest. A
+`.sub` beside a `.ccd` is not read, since the archiver's own CloneCD images may hold a generated
+one.
 
-A file is taken only when it is the disc's in the layout its name says. Its size has to be whole
-96-byte entries reaching the last lead-out, and the Q frames whose CRC holds have to give their own
-sector's address more often than another one, with no track whose addressed Qs all give other
-addresses. A file of another disc, a file in the other layout, or one shifted by some sectors fails
-that. A refused file is logged, recorded in `source.subchannel` with the reason, and left out of
-every copy. Q frames that give another sector's address, as some protections master them, are kept
+A file is taken only when its Q frames place the disc's sectors in the layout its name says. Its
+size has to be whole 96-byte entries reaching the last lead-out, and the Q frames whose CRC holds
+have to give their own sector's address more often than another one, with no track whose addressed
+Qs all give other addresses. A file in the other layout, one shifted by some sectors, or one of a
+disc whose tracks lie elsewhere fails that. The Q frames give positions only, so a file of another
+disc whose tracks cover the same sectors is taken: keep each dump's files in its own folder. A
+refused file is logged, recorded in `source.subchannel` with the reason, and left out of every
+copy. Q frames that give another sector's address, as some protections master them, are kept
 as read, and `source.subchannel.tracks` counts them per track. redumper's
 `subchannelShift` correction is not applied: the file holds what the drive returned.
 
@@ -537,11 +543,11 @@ My Game/
   from, null when there is none (always for cdrdao, the data track copy and images other than cue
   sheets). It holds `file` (its name), `layout` (`redumper`, raw and interleaved, or
   `deinterleaved`), `firstSector` (the disc LBA of its first entry: -45150 for redumper's, 0 for a
-  `.sub`), `sectors` (its entries) and `status`. `read` adds `tracks`: for each track, from its
-  INDEX 00 to its end, the sectors whose Q has a good CRC and gives the sector's own address
-  (`inPlace`) or another one (`elsewhere`), whose Q fails its CRC (`crcFailing`, a read error or a
-  mark a protection pressed) and whose Q is a catalog number or ISRC frame (`otherModes`).
-  `refused` adds `reason`, and no copy carries the file.
+  `.sub`), `sectors` (its entries, null when its size is not whole entries) and `status`. `read`
+  adds `tracks`: for each track, from its INDEX 00 to its end, the sectors whose Q has a good CRC
+  and gives the sector's own address (`inPlace`) or another one (`elsewhere`), whose Q fails its
+  CRC (`crcFailing`, a read error or a mark a protection pressed) and whose Q is a catalog number
+  or ISRC frame (`otherModes`). `refused` adds `reason`, and no copy carries the file.
 - `profile.checks`: each expectation of the profile and what the disc showed.
 - `outputs`: each format's files, with size, CRC32, MD5, SHA-1 and SHA-256 (the hashes disc
   databases such as Redump list, which `--dat` compares) and XXH3-128 (`xxh3`), what the

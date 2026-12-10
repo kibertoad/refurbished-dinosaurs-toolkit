@@ -3,7 +3,9 @@ the bincue-split copy's .sub and the CloneCD image, and refused when it is not t
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import io
 import json
 import os
 import tempfile
@@ -13,9 +15,10 @@ from unittest import mock
 
 from synthetic import SyntheticCdExtra, SyntheticDisc, disc_subchannel, interleave, iso_image, write_subcode
 
-from dinorefurb_disc_archiver import pipeline, redump, subchannel
+from dinorefurb_disc_archiver import backends, pipeline, redump, subchannel
+from dinorefurb_disc_archiver.cli import main
 from dinorefurb_disc_archiver.cue import read_cue
-from dinorefurb_disc_archiver.formats import write_format
+from dinorefurb_disc_archiver.formats import FormatUnavailable, write_format
 from dinorefurb_disc_archiver.pipeline import MANIFEST_NAME, archive, fingerprint, open_source, verify_output
 from dinorefurb_disc_archiver.profile import BUILTIN_PROFILES
 
@@ -173,12 +176,14 @@ class RefusedSubchannelTests(SubchannelTestCase):
         path.write_bytes(path.read_bytes() + b"\x00")
         record = self.refused(self.convert(self.sheet, "bincue-split", "ccd"))
         self.assertIn("not whole 96-byte entries", record["reason"])
+        self.assertEqual((record["file"], record["layout"], record["firstSector"], record["sectors"]), ("Synth.subcode", "redumper", -45150, None))
 
     def test_a_file_that_stops_before_the_lead_out_is_refused(self) -> None:
         path = self.sheet.with_suffix(".subcode")
         path.write_bytes(bytes(96 * 45150) + interleave(self.entries[: 96 * (self.total - 1)]))
         record = self.refused(self.convert(self.sheet, "bincue-split", "ccd"))
         self.assertIn("before the disc's last lead-out", record["reason"])
+        self.assertEqual((record["firstSector"], record["sectors"]), (-45150, 45150 + self.total - 1))
 
     def test_a_deinterleaved_file_named_as_redumpers_is_refused(self) -> None:
         self.sheet.with_suffix(".subcode").write_bytes(bytes(96 * 45150) + self.entries + bytes(9600))
@@ -204,6 +209,51 @@ class RefusedSubchannelTests(SubchannelTestCase):
         manifest = self.convert(self.sheet, "bincue-split")
         self.assertEqual(manifest["source"]["subchannel"]["file"], "Synth.sub")
         self.assertEqual((self.dir / "out" / "bincue-split" / "Synth.sub").read_bytes(), self.entries)
+
+    def test_a_subchannel_file_beside_another_backends_dump_is_not_read(self) -> None:
+        # A .subcode left by an earlier redumper copy into the same folders, beside a cdrdao dump.
+        def rip(backend: backends.Backend, drive: str, directory: Path, name: str, log: object, extra: object) -> backends.Dump:
+            sheet = SyntheticDisc(iso_image()).write_split(directory, name)
+            write_subcode(sheet, self.entries)
+            return backends.Dump(sheet)
+
+        logged: list[str] = []
+        with (
+            mock.patch.object(backends, "choose_backend", return_value=backends.backend_by_id("cdrdao")),
+            mock.patch.object(backends, "rip", rip),
+        ):
+            manifest = archive(
+                output=self.dir / "out", profile=BUILTIN_PROFILES["any"], log=logged.append, drive="E:", name="Synth",
+                backend="cdrdao", formats=["bincue-split", "ccd"],
+            )
+        self.assertIsNone(manifest["source"]["subchannel"])  # type: ignore[index]
+        self.assertFalse((self.dir / "out" / "bincue-split" / "Synth.sub").exists())
+        self.assertEqual(self.output(manifest, "ccd")["subchannel"]["origin"], "generated")
+        self.assertIn("Synth.subcode beside the dump was not written by", " ".join(logged))
+
+    def test_the_note_names_only_the_copies_written(self) -> None:
+        write_subcode(self.sheet, self.entries)
+        real = pipeline.write_format
+
+        def write(identifier: str, *args: object) -> object:
+            if identifier == "ccd":
+                raise FormatUnavailable("not this time")
+            return real(identifier, *args)  # type: ignore[arg-type]
+
+        with mock.patch.object(pipeline, "write_format", write):
+            manifest = self.convert(self.sheet, "bincue", "ccd")
+        notes = " ".join(self.output(manifest, "bincue")["notes"])
+        self.assertNotIn("ccd/Synth.sub", notes)
+        self.assertIn("No copy written here holds it", notes)
+
+    def test_check_reports_the_subchannel_it_took(self) -> None:
+        write_subcode(self.sheet, self.entries)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            code = main(["check", "--input", str(self.sheet)])
+        self.assertEqual(code, 0)
+        record = json.loads(out.getvalue())["subchannel"]
+        self.assertEqual((record["file"], record["status"]), ("Synth.subcode", "read"))
 
     def test_the_manifest_on_disk_records_it(self) -> None:
         write_subcode(self.sheet, self.entries)
