@@ -2,7 +2,9 @@
 
 Status: accepted. Decision 3 is extended, and the consequence that Alcohol MDS/MDF and Nero NRG
 are not produced is superseded, by [ADR 0047](0047-alcohol-and-nero-images.md). Decision 2 is
-extended by [ADR 0051](0051-dpm-measurement.md): the archiver times reads itself to measure DPM.
+extended by [ADR 0051](0051-dpm-measurement.md): the archiver times reads itself to measure DPM,
+and by [ADR 0054](0054-q-seek-timing.md): it times reads where the Q subchannel gives other
+sectors' addresses.
 
 ## Context
 

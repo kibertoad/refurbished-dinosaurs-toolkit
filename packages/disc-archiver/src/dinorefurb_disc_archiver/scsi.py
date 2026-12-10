@@ -1,9 +1,9 @@
-"""The drive the DPM measurement times: SCSI commands through Windows' pass-through.
+"""The drive the DPM measurement and the Q timing time: SCSI commands through Windows' pass-through.
 
 Windows only. ``IOCTL_SCSI_PASS_THROUGH_DIRECT`` on ``\\\\.\\E:`` sends INQUIRY, SET CD SPEED,
 READ TOC and READ(10) of one sector, with Force Unit Access when the read is timed. The archiver
 has no other drive layer (its backends are programs), so on Linux and macOS :func:`open_drive`
-reports the measurement unavailable. See ADR 0051.
+reports the measurement unavailable. See ADR 0051 and ADR 0054.
 """
 
 from __future__ import annotations
@@ -90,6 +90,14 @@ def describe_inquiry(data: bytes) -> str:
     return " ".join(p.decode("ascii", errors="replace").strip() for p in parts if p.strip(b" \x00"))
 
 
+def sense_code(sense: bytes) -> tuple[int, int, int] | None:
+    """The sense key, ASC and ASCQ of fixed format sense data; None when the drive returned none, as
+    with a BUSY status."""
+    if sense[0] & 0x7F not in (0x70, 0x71):
+        return None
+    return sense[2] & 0x0F, sense[12], sense[13]
+
+
 class WindowsDrive:
     """An optical drive opened for SCSI pass-through, such as ``E:``."""
 
@@ -146,10 +154,10 @@ class WindowsDrive:
         ):
             raise DriveError(f"command 0x{cdb[0]:02X} failed (Windows error {ctypes.get_last_error()})")
         if request.request.ScsiStatus:
-            sense = bytes(request.sense)
+            sense = sense_code(bytes(request.sense))
+            detail = "no sense data" if sense is None else f"sense key 0x{sense[0]:X}, ASC/ASCQ 0x{sense[1]:02X}/0x{sense[2]:02X}"
             raise DriveError(
-                f"command 0x{cdb[0]:02X} returned status 0x{request.request.ScsiStatus:02X}, sense key 0x{sense[2] & 0x0F:X}, "
-                f"ASC/ASCQ 0x{sense[12]:02X}/0x{sense[13]:02X}"
+                f"command 0x{cdb[0]:02X} returned status 0x{request.request.ScsiStatus:02X}, {detail}", sense=sense
             )
         return self._buffer.raw[:length]
 
@@ -185,13 +193,13 @@ class WindowsDrive:
 
 
 def open_drive(drive: str) -> WindowsDrive:
-    """Open ``drive`` for the DPM measurement.
+    """Open ``drive`` for the DPM measurement or the Q timing.
 
     :raises DpmUnavailable: not on Windows, or the drive could not be opened.
     """
     if sys.platform != "win32":
         raise DpmUnavailable(
-            "the DPM measurement sends SCSI commands through Windows' pass-through; the archiver has no drive layer "
+            "timing reads sends SCSI commands through Windows' pass-through; the archiver has no drive layer "
             f"for {sys.platform}, so measure on Windows"
         )
     return WindowsDrive(drive)

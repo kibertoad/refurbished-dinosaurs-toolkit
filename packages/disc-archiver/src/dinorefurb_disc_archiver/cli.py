@@ -9,13 +9,14 @@ import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
-from . import backends, drives, redump, redumper, tools
+from . import backends, drives, qseek, redump, redumper, tools
 from .disc import DiscError
 from .dpmmeasure import Settings
 from .formats import FORMAT_IDS, FORMATS
 from .notice import NOTICE
 from .pipeline import (
     DPM_MODES,
+    QSEEK_MODES,
     DifferentDisc,
     archive,
     check_against_manifest,
@@ -23,6 +24,7 @@ from .pipeline import (
     load_manifest,
     manifest_ok,
     measure_dpm_separately,
+    measure_qseek_separately,
     open_source,
     package_version,
     profile_paths,
@@ -41,7 +43,8 @@ exit codes: {EXIT_OK} done and verified; {EXIT_FAILED} failed; {EXIT_USAGE} usag
 accepted; {EXIT_MISMATCH} a profile check failed, a written format differs from its source, a
 checked copy is not identified as its manifest's disc, --dat found the copy mismatched with
 the DAT's game, a rip's data errors remain in a file, in too many sectors to read again, or
-where the file system could not say, or dpm found another disc in the drive than the dump's.
+where the file system could not say, or dpm or qseek found another disc in the drive than the
+dump's.
 
 Copies are for your own archive and your own restoration runtime only. Never share them.
 Run "disc-archiver notice" to read the full notice."""
@@ -81,6 +84,16 @@ def _parser() -> argparse.ArgumentParser:
         )
         sub.add_argument(
             "--dpm-passes", type=int, default=Settings.passes, metavar="N", help="passes over the disc, compared for the jitter (default 2)"
+        )
+
+    def repeats_option(sub: argparse.ArgumentParser, flag: str) -> None:
+        sub.add_argument(
+            flag,
+            dest="qseek_repeats",
+            type=int,
+            default=qseek.DEFAULT_REPEATS,
+            metavar="N",
+            help=f"times the Q timing reads its pattern, 1 to {qseek.MAXIMUM_REPEATS} (default {qseek.DEFAULT_REPEATS})",
         )
 
     def common(sub: argparse.ArgumentParser) -> None:
@@ -137,6 +150,15 @@ def _parser() -> argparse.ArgumentParser:
         "redumper does not detect) or never. Windows only",
     )
     dpm_settings(rip)
+    rip.add_argument(
+        "--qseek",
+        choices=QSEEK_MODES,
+        default="auto",
+        help="time reads where the subchannel read from the disc has Q frames that give other sectors' addresses, "
+        "which a drive seeking by Q hunts over: auto (whenever the dump's subchannel has such a zone) or never. "
+        "Windows only",
+    )
+    repeats_option(rip, "--qseek-repeats")
     common(rip)
 
     convert = commands.add_parser("convert", help="write the chosen formats from a copy you already have")
@@ -169,6 +191,29 @@ def _parser() -> argparse.ArgumentParser:
     dpm.add_argument("--input", required=True, type=Path, help="the dump's cue sheet: archival/<name>.cue of the rip")
     dpm.add_argument("--replace", action="store_true", help="measure again over a measurement already beside the cue sheet")
     dpm_settings(dpm)
+
+    timing = commands.add_parser(
+        "qseek",
+        help="time reads where the Q subchannel of a disc dumped before gives other sectors' addresses",
+        description="Time single-sector reads of the disc in --drive where the subchannel read from it (redumper's "
+        "<name>.subcode beside the cue sheet) has Q frames that give other sectors' addresses, and in control windows "
+        "nearby whose Q frames are in place, as a rip does. The disc in the drive is first checked against the dump: "
+        "its table of contents and sectors spread over its first data track. Every read goes to <name>.qseek.json "
+        "beside the cue sheet. Only reads; Windows only.",
+    )
+    timing.add_argument("--drive", required=True, help="the drive holding the disc, such as E:")
+    timing.add_argument("--input", required=True, type=Path, help="the dump's cue sheet: archival/<name>.cue of the rip")
+    timing.add_argument("--replace", action="store_true", help="time it again over a timing already beside the cue sheet")
+    timing.add_argument(
+        "--at",
+        type=int,
+        action="append",
+        default=[],
+        metavar="LBA",
+        help="also read the pattern from this sector, which lies in a zone, and from its place in the control; repeat "
+        "for several",
+    )
+    repeats_option(timing, "--repeats")
     return parser
 
 
@@ -186,11 +231,28 @@ def _dpm(arguments: argparse.Namespace) -> int:
     return EXIT_OK if record["status"] == "measured" else EXIT_FAILED
 
 
+def _qseek(arguments: argparse.Namespace) -> int:
+    try:
+        record = measure_qseek_separately(
+            arguments.drive, arguments.input, arguments.qseek_repeats, _log, replace=arguments.replace, extra=arguments.at
+        )
+    except DifferentDisc as error:
+        print(f"error: {error}", file=sys.stderr)
+        return EXIT_MISMATCH
+    print(json.dumps(record, indent=2))
+    return EXIT_OK if record["status"] in ("measured", "none") else EXIT_FAILED
+
+
 def _dpm_options(arguments: argparse.Namespace) -> dict[str, object]:
-    """The DPM measurement's arguments of ``archive`` for a rip; none for convert."""
+    """The arguments of ``archive`` for the reads a rip times (DPM and Q timing); none for convert."""
     if arguments.command != "rip":
         return {}
-    return {"dpm": arguments.dpm, "dpm_settings": _settings(arguments)}
+    return {
+        "dpm": arguments.dpm,
+        "dpm_settings": _settings(arguments),
+        "qseek_mode": arguments.qseek,
+        "qseek_repeats": arguments.qseek_repeats,
+    }
 
 
 def _formats(requested: list[str] | None) -> list[str] | None:
@@ -309,6 +371,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _tools()
         if arguments.command == "dpm":
             return _dpm(arguments)
+        if arguments.command == "qseek":
+            return _qseek(arguments)
         if arguments.command == "install-redumper":
             found = tools.find_tool("redumper")
             if found and not arguments.force:

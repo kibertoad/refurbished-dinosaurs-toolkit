@@ -94,7 +94,8 @@ refused as well: a generated CloneCD copy's `.sub` could have been put beside th
 such a file holds nothing the tracks do not give. Q frames that give another sector's address, as some protections master them and some drives
 return them out of step with the data, are kept as read, and `source.subchannel.tracks` counts them
 per track. redumper's `subchannelShift` correction is not applied: the file holds what the drive
-returned, so one whose Q frames are shifted over the whole disc is refused.
+returned, so one whose Q frames are shifted over the whole disc is refused. Where such Q frames
+form zones in a data track, `rip` also times a drive's reads there (see [Q timing](#q-timing)).
 
 ### Drives redumper does not list
 
@@ -179,6 +180,74 @@ records it in [`source.dpm`](#the-output-folder).
 
 The measurement has been tested against a simulated drive only. Compare it with Alcohol 120%'s
 DPM of the same disc where you can.
+
+### Q timing
+
+Some protections master runs of Q subchannel frames that copy the addresses of sectors elsewhere
+on the disc, while the sectors' headers keep their own, and time single-sector reads there. A
+drive seeks by Q and confirms a data sector by its header, so where Q gives other addresses it
+hunts before it settles: on the pressed disc those reads are slow, and on a copy whose Q was
+generated they are quick. The data is the same either way. An emulator that models this needs a
+real drive's times, so after the dump `rip` times them
+([ADR 0054](../../docs/decisions/0054-q-seek-timing.md)).
+
+It looks for zones in the [subchannel](#subchannel) redumper read: stretches of a track where at
+least 16 Q frames with a good CRC give the address of a sector more than 10 away, none more than
+16 sectors from the next. A nearer address is what a drive that returns its subchannel out of
+step with the data leaves, so it makes no zone. Whenever a data track has one, `rip` times reads there, with no option needed;
+`--qseek never` turns it off, and the manifest then lists the zones it skipped. For each zone, at
+most the 8 largest of those where more than 12 sectors follow the track's INDEX 01, so a run
+fits:
+
+- runs of a pattern a protection was seen to read: from a sector `E`, the sectors `E`, `E-2`,
+  `E-4`, `E-6`, then `E-6` to `E-12`, then `E-5` to `E-11`, each descending by two. The runs start
+  at six sectors spread over the zone, chosen among the sectors the dump holds as readable data
+  sectors (a valid sync and header, and user data of the track's mode, which a MODE2 form 2
+  sector does not hold), since the others fail in a drive;
+- single reads of the zone's first, middle and last readable sectors, each after a read of the
+  first data track's first sector, so the drive comes from far away;
+- the same reads in a control window of the zone's size, in a data track, at least 1,000 sectors
+  from the zone and from every other zone, where no Q gives another sector's address and at
+  least three quarters of the sectors have their Q in place and are readable in the dump. A
+  shorter window is taken when there is none of that size.
+
+The pattern is read `--qseek-repeats` times (3), the zone and the control taking turns to go
+first. Each read is one sector, READ(10) with Force Unit Access so the drive goes to the disc, at
+the speed the drive chooses, timed alone from sending the command to its completion; the data is
+discarded. A few reads of the first data sector beforehand, which are not recorded, let the drive
+spin the disc up. A read that fails is still timed, and keeps its error and sense code. The measurement
+stops after 20 minutes and keeps what it timed. After 50 reads in a row fail, it reads the first
+data sector: when that works, it leaves out the rest of that window's reads, in every repeat, and
+goes on with the others; when it fails too, it stops. It runs on
+Windows only, through SCSI pass-through, in the drive the dump was made in. Zones of audio tracks
+are listed and not timed.
+
+`archival/<name>.qseek.json` keeps it beside the dump: `qSeekSidecar` (1), `record` (the
+manifest's `source.qSeek`, below) and `reads`, every read in the order made, as `zone` (its index
+in `record.zones`), `window` (`zone` or `control`), `repeat` (from 0), `role` (`run`, `far`, or
+`seek` for the read of the first data sector before a far read), `point` (the run's start or the
+far read's sector), `lba`, `q` (the address the dump's Q gives for that sector, null when its CRC
+fails or it gives none), `ns` (the read's time in nanoseconds) and `error` (null, or `message`
+with `senseKey`, `asc` and `ascq` when the drive returned them). No image format has a place for
+read times, so the copies do not carry it; `convert` of the archival cue sheet records it as
+`source.qSeek` `besideSource`.
+
+`disc-archiver qseek --drive E: --input "<folder>/archival/<name>.cue"` times a disc dumped before:
+one ripped before the archiver timed these reads, with `--qseek never`, or one to time in another
+drive. The subchannel file read from the disc has to be beside the cue sheet (redumper's
+`<name>.subcode`). It checks that the disc in the drive is the dumped one, as
+[`disc-archiver dpm`](#data-positions-dpm) does, refuses another disc with exit code 3, and writes
+`archival/<name>.qseek.json`. `--at <LBA>` (repeatable) adds a run from that sector, which has to
+lie in a zone that is timed, at least 12 sectors after its start and its track's INDEX 01, and one
+from the same place in the control: give the sectors a protection was seen to read. Another
+sector is refused before the disc is read. `--repeats` sets the repeats. An existing timing is
+kept unless `--replace` is given, and a timing stopped early does not replace a complete one. The
+record's `file` is the file's name, and it adds `separate`: the archiver version, `sameDisc`
+(what the check compared) and `at`. A disc whose subchannel has no zone is not read: the command prints a record
+with `status` `none` and writes nothing. Exit codes: `0` timed (or no zone), `1` stopped early,
+refused or failed, `3` another disc.
+
+The timing has been tested against a simulated drive only.
 
 ### Downloading redumper
 
@@ -326,6 +395,7 @@ disc-archiver convert --input "My Game.cue" --output ~/discs/game --format iso -
 disc-archiver rip --drive E: --backend cdrdao --read-offset 6 --output out --accept-personal-use
 disc-archiver rip --drive E: --output out --format mds --dpm always --accept-personal-use  # StarForce
 disc-archiver dpm --drive E: --input "D:\Discs\My Game\archival\My Game.cue"   # DPM of a disc dumped before
+disc-archiver qseek --drive E: --input "D:\Discs\My Game\archival\My Game.cue" # Q timing of a disc dumped before
 disc-archiver check --input "My Game.cue" --profile disc-profile.json
 disc-archiver check --input "Other copy.cue" --manifest "D:\Discs\My Game\rip-manifest.json"
 disc-archiver check --input "My Game.cue" --dat redump-pc.zip     # against a Redump DAT
@@ -344,12 +414,13 @@ for example `--backend-arg=--retries=20` for redumper, and `--no-download` keeps
 downloading redumper. `rip --read-offset <samples>` corrects a cdrdao dump's audio by the drive's
 read offset; it needs `--backend cdrdao` and is refused with any other backend, since redumper
 corrects the offset itself. `rip --dpm`, `--dpm-speed`, `--dpm-resolution` and `--dpm-passes`
-control the [DPM measurement](#data-positions-dpm). `check` prints the copy's fingerprint as JSON, with the profile's
+control the [DPM measurement](#data-positions-dpm), and `rip --qseek` and `--qseek-repeats` the
+[Q timing](#q-timing). `check` prints the copy's fingerprint as JSON, with the profile's
 checks and, given `--manifest`, the comparison described in
 [Checking a copy against a manifest](#checking-a-copy-against-a-manifest). Progress goes to
 standard error and the summary to standard output.
 
-Exit codes: `0` done and verified, `1` failed, `2` usage error or notice not accepted, `3` a profile check failed, a written format differs from its source, a copy given to `check` is not identified as its manifest's disc, the Redump comparison is `mismatched`, a rip's data errors are `insideFiles`, `tooMany` or `unlocated` (see [Data errors](#data-errors)), or `dpm` found another disc in the drive than the dump's.
+Exit codes: `0` done and verified, `1` failed, `2` usage error or notice not accepted, `3` a profile check failed, a written format differs from its source, a copy given to `check` is not identified as its manifest's disc, the Redump comparison is `mismatched`, a rip's data errors are `insideFiles`, `tooMany` or `unlocated` (see [Data errors](#data-errors)), or `dpm` or `qseek` found another disc in the drive than the dump's.
 
 ### Comparing with a Redump DAT
 
@@ -434,6 +505,7 @@ My Game/
   archival/      the backend's dump, as it wrote it (rip only)
     offset-corrected/   the cdrdao dump with its audio corrected (rip with --read-offset only)
     My Game.dpm.json    the DPM measurement (rip, when one ran, or disc-archiver dpm)
+    My Game.qseek.json  the Q timing (rip, when the subchannel has a zone, or disc-archiver qseek)
   bincue-split/  My Game.cue, My Game (Track N).bin, My Game.sub (the subchannel, when the
                  source has one), My Game.mds (with DPM data), PERSONAL-ARCHIVE-ONLY.txt
   bincue/        My Game.cue, My Game.bin, PERSONAL-ARCHIVE-ONLY.txt
@@ -555,6 +627,34 @@ My Game/
   gives no address (`otherModes`: a catalog number or ISRC frame, another mode, or an invalid
   time). `refused` adds `reason`, and no copy carries the file. When a `.subcode` and a `.sub` were
   both tried, `otherRefused` lists the records of the refused ones besides this file.
+  `qSeek` is the [Q timing](#q-timing). It is null for a rip whose dump has no subchannel read
+  from the disc, and for a `convert` whose source has no `.qseek.json` beside it. Otherwise it
+  holds `status`:
+  - `none`: no zone; `reason` says so and `zones` is `[]`.
+  - `measured`: every planned read was made. `stopped`: the time limit or rows of failed reads
+    left some out, as `reason` says, and what was timed is kept. Both hold `trigger` (the
+    subchannel file and how many zones it has), `drive` (the drive's inquiry), `forceUnitAccess`,
+    `repeats`, `homeSector` (the sector read before each far read), `runPattern` (the sectors
+    before a run's start that it reads, in order), `timedReads`, `failedReads`, `seconds` and
+    `file` (the `.qseek.json`, relative to the output folder).
+  - `unavailable`: it could not run, and `reason` says why: not on Windows, the drive could not be
+    opened, every zone lies in an audio track, or no zone of a data track has more than 12 sectors
+    after INDEX 01.
+  - `skipped`: `--qseek never` kept it from running.
+  - `besideSource`, for `convert` of a cue sheet with a `.qseek.json` beside it: `file` and
+    `measurement`, the record of the rip or `disc-archiver qseek` run that wrote it. A file that
+    cannot be read does not stop the convert: `measurement` is null and `reason` says why.
+
+  Every status but `none` and `besideSource` lists the `zones`: each one's `track`, `kind` (`data`
+  or `audio`), `first`, `last` and `sectors`, `elsewhere` (the sectors whose Q gives an
+  address more than 10 sectors away) and `offsets` (up to 8 of the commonest differences between the Q address and the
+  sector, each as `offset` and `sectors`). A timed zone adds `timed` (true), `zoneWindow` and
+  `controlWindow` (each with `first`, `last`, `sectors`, `unreadableInDump`, the sectors the dump
+  holds without a valid sync and header, `runs`, the sectors the runs start at, and `far`, the
+  sectors read from afar; `controlWindow` is null, with `controlReason`, when no window was clear)
+  and `timing`: for the `zone` and the `control`, for `run` and `far` reads, `reads`, `errors` and
+  the `medianMs`, `minMs` and `maxMs` of the reads that succeeded. A zone not timed has `timed`
+  false and a `reason`. An `unavailable` or `skipped` record's zones have no `timed`.
 - `profile.checks`: each expectation of the profile and what the disc showed.
 - `outputs`: each format's files, with size, CRC32, MD5, SHA-1 and SHA-256 (the hashes disc
   databases such as Redump list, which `--dat` compares) and XXH3-128 (`xxh3`), what the
@@ -861,5 +961,6 @@ The supported imports are the names in `dinorefurb_disc_archiver.__all__`.
   copy-protection marks. The `.sub` copies hold no lead-in or lead-out; `archival/<name>.subcode`
   keeps them.
 - Drives are listed on Windows and Linux. On macOS, give `--drive` as redumper names it.
+- The Q timing runs on Windows only, reads data tracks only, and is kept only beside the dump.
 - DPM is measured on Windows only, over the first data track, and written only into `mds`. An
   MDS image's DPM table is read for its first DPM block; others are skipped.

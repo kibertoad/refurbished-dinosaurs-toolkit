@@ -102,7 +102,15 @@ class CheckedDrive(Drive, Protocol):
 
 
 class DriveError(DiscError):
-    """A read the drive could not complete."""
+    """A read the drive could not complete.
+
+    ``sense`` is the sense key, ASC and ASCQ the drive returned with a CHECK CONDITION, None when
+    the command failed without them (Windows could not send it, or a simulated drive).
+    """
+
+    def __init__(self, message: str, sense: tuple[int, int, int] | None = None) -> None:
+        super().__init__(message)
+        self.sense = sense
 
 
 class DpmUnavailable(DiscError):
