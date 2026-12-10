@@ -587,3 +587,52 @@ def iso_extent(iso: bytes, path: str) -> int:
         return reader.get_record(iso_path=path).extent_location()
     finally:
         reader.close()
+
+
+def interleave(entries: bytes) -> bytes:
+    """Subchannel entries of P to W, 12 bytes each, interleaved as a drive returns them, bit by
+    bit and apart from the archiver's transposition: raw byte ``8 * i + k`` holds, from its top bit
+    down, bit ``7 - k`` of byte ``i`` of P, Q and R to W."""
+    out = bytearray(len(entries))
+    for base in range(0, len(entries), 96):
+        for channel in range(8):
+            for i in range(12):
+                value = entries[base + channel * 12 + i]
+                for k in range(8):
+                    if value >> (7 - k) & 1:
+                        out[base + 8 * i + k] |= 0x80 >> channel
+    return bytes(out)
+
+
+def subchannel_entry(lba: int, track: int, address: int | None = None, crc_ok: bool = True) -> bytes:
+    """A deinterleaved entry of sector ``lba`` in ``track``: P empty, a mode 1 Q giving ``address``
+    (``lba`` itself by default) with a good CRC unless ``crc_ok`` is false, and R to W filled with
+    bytes that change with the sector, so a misplaced or misread byte shows."""
+    address = lba if address is None else address
+    q = bytearray.fromhex(f"01{track:02d}01" + "000000" + "00" + format_msf(address + MSF_OFFSET).replace(":", ""))
+    crc = _q_crc(bytes(q))
+    if not crc_ok:
+        crc ^= 0x0101
+    rw = bytes((lba * 7 + i) & 0xFF for i in range(72))
+    return bytes(12) + bytes(q) + crc.to_bytes(2, "big") + rw
+
+
+def disc_subchannel(tracks: list[tuple[int, int, int]], total: int, elsewhere: dict[int, int] | None = None) -> bytes:
+    """Deinterleaved entries of sectors 0 to ``total``: each sector of a track, given as
+    ``(number, start, end)`` disc LBAs, gets its own address, or the one ``elsewhere`` gives it;
+    sectors outside every track (the gaps between sessions) get zeros, whose Q CRC fails."""
+    elsewhere = elsewhere or {}
+    entries = []
+    for lba in range(total):
+        number = next((n for n, start, end in tracks if start <= lba < end), None)
+        entries.append(bytes(96) if number is None else subchannel_entry(lba, number, elsewhere.get(lba)))
+    return b"".join(entries)
+
+
+def write_subcode(sheet: Path, entries: bytes, lead_out: int = 100) -> Path:
+    """redumper's ``.subcode`` beside ``sheet`` holding ``entries`` (deinterleaved, from sector 0):
+    interleaved, from the lead-in at LBA -45150, with ``lead_out`` sectors after them. The lead-in
+    and lead-out are zeros here."""
+    path = sheet.with_suffix(".subcode")
+    path.write_bytes(bytes(96 * -DUMP_FIRST_LBA) + interleave(entries) + bytes(96 * lead_out))
+    return path

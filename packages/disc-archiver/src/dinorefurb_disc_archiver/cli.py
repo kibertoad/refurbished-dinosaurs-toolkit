@@ -328,7 +328,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 found = fingerprint(disc)
                 checks = check_profile(profile, found, profile_paths(profile, disc))
                 redump_report = redump_check(dat, arguments.input, disc) if dat is not None else None
-                result: dict[str, object] = {"disc": found, "checks": [c.as_json() for c in checks], "redump": redump_report}
+                result: dict[str, object] = {
+                    "disc": found,
+                    "checks": [c.as_json() for c in checks],
+                    "redump": redump_report,
+                    "subchannel": disc.subchannel_report,
+                }
                 if manifest is not None:
                     result["manifest"] = check_against_manifest(disc, found, manifest)
             print(json.dumps(result, indent=2))

@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from .dpm import Dpm
+    from .subchannel import SubchannelFile
 
 RAW_SECTOR = 2352
 COOKED_SECTOR = 2048
@@ -422,6 +423,12 @@ class Disc:
     # Where the sectors lie on the disc, measured in a drive or read from an Alcohol 120% image
     # (see ``dpm``). Only the ``mds`` format holds it.
     dpm: Dpm | None = None
+    # The subchannel read from the disc, from a file beside a cue sheet (see ``subchannel``).
+    # ``bincue-split`` and ``ccd`` hold it.
+    subchannel_file: SubchannelFile | None = None
+    # The manifest's ``source.subchannel``: what that file held, or why it was refused. None when
+    # the source has no such file.
+    subchannel_report: dict[str, object] | None = None
 
     def __post_init__(self) -> None:
         if not self.tracks:

@@ -122,7 +122,7 @@ checked, and the same on every machine it is kept on.
    |---|---|
    | `archival/` (redumper's `.scram`, `.subcode`, `.toc`, `.log` and the split dump) | The master. It holds the lead-in, lead-out, subchannel and protection data no other format keeps, and the split dump can be rebuilt from it. Compress it with 7-Zip or zstd for storage. |
    | `archival/<name>.dpm.json`, `bincue-split/<name>.mds` | For a disc whose protection times reads (SecuROM 4.8 and later, StarForce), the DPM measurement, and the descriptor that opens the split copy with it in rust-dos or CDEmu. See [Data positions (DPM)](../packages/disc-archiver/README.md#data-positions-dpm). |
-   | `bincue-split/` | The Redump layout, the form disc databases list and most tools read. |
+   | `bincue-split/` | The Redump layout, the form disc databases list and most tools read, with `<name>.sub`, the subchannel redumper read, beside the cue sheet. See [Subchannel](../packages/disc-archiver/README.md#subchannel). |
    | `rip-manifest.json` | The content hashes every other copy is checked against. |
 
    The archiver's `chd` is a good compact copy for emulators but not a master: chdman makes it
@@ -132,9 +132,11 @@ checked, and the same on every machine it is kept on.
    or network, never through a public or shared link. On each machine, run
    `disc-archiver check --input <copy>.cue --manifest rip-manifest.json`, which catches a damaged
    transfer of the files that cue sheet names: exit code `0` with every audio track `matched`
-   means the copy is unchanged. The manifest holds no hashes of redumper's `.scram`, `.subcode`
-   and `.toc` files, so record their SHA-256 (or the compressed archive's) on the first machine
-   and compare each copy with that record.
+   means the copy is unchanged. It does not compare `bincue-split/<name>.sub` with the manifest:
+   compare that file's SHA-256 with its entry in the manifest's `bincue-split` `files`. The
+   manifest holds no hashes of redumper's `.scram`, `.subcode` and `.toc` files, so record their
+   SHA-256 (or the compressed archive's) on the first machine and compare each copy with that
+   record.
 
 ## Checking another copy of the disc
 
@@ -189,9 +191,9 @@ closed.
 | Format | Data sectors | Audio | Pregaps | Subchannel | Sessions |
 |---|---|---|---|---|---|
 | redumper dump (`archival/`) | raw | yes | yes | read from the disc | yes |
-| `bincue-split`, `bincue` | raw | yes | yes | none; `bincue-split` adds an `.mds` descriptor holding the DPM data when the source has it | `REM SESSION` lines; a gap longer than the standard one only through the sector headers of a data track that opens the session |
+| `bincue-split`, `bincue` | raw | yes | yes | `bincue-split`: the subchannel read from the disc in `<name>.sub` when the source has it, and an `.mds` descriptor holding the DPM data when the source has it; `bincue`: none | `REM SESSION` lines; a gap longer than the standard one only through the sector headers of a data track that opens the session |
 | `chd` | raw | yes | yes | none | only from a chdman newer than MAME 0.289, with the standard gaps |
-| `ccd` | raw | yes | yes | generated from the table of contents | yes, with each gap |
+| `ccd` | raw | yes | yes | read from the disc when the source has it, otherwise generated from the table of contents | yes, with each gap |
 | `mds` | raw | yes | yes | none, but the DPM data when the source has it | one session only |
 | `nrg` | raw | yes | yes | none | one session only |
 | `iso-flac`, `iso-wav` | user data | yes, from INDEX 01 | as a cue `PREGAP` | none | `REM SESSION` lines |
