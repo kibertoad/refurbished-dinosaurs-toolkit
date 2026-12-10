@@ -218,6 +218,7 @@ class ProgramBackendTests(unittest.TestCase):
                 },
                 "dpm": None,
                 "subchannel": None,
+                "qSeek": None,
             },
         )
         self.assertEqual([o["format"] for o in manifest["outputs"]], ["bincue"])  # type: ignore[union-attr]
