@@ -34,27 +34,29 @@ it by hand later means inserting the disc again.
    ADR 0051 added. Nothing is written to the disc, the speed is left as the drive sets it, and
    nothing in the copy comes from these reads.
 3. The reads (`qseek.measure`): runs of the pattern the protection of #3764 reads (from a sector
-   `E`, `E`, `E-2`, `E-4`, `E-6`, then `E-6` to `E-12`, then `E-5` to `E-11`, each descending by
-   two), from six sectors spread over the zone, and single reads of the zone's first, middle and
-   last sectors, each after a read of the first data track's first sector so the drive comes
-   from far away. The same reads run in a control window of the zone's size, at least 1,000
-   sectors away in a data track, where every Q gives its own sector's address: the drive's time
-   for the same pattern with Q in place. The pattern runs three times, the zone and the control
+   `E`, the sectors `E`, `E-2`, `E-4`, `E-6`, then `E-6` to `E-12`, then `E-5` to `E-11`, each
+   descending by two), from six sectors spread over the zone, and single reads of the zone's
+   first, middle and last readable sectors, each after a read of the first data track's first
+   sector so the drive comes from far away. The same reads run in a control window of the zone's
+   size (a shorter one when none is clear), in a data track, at least 1,000 sectors from the zone
+   and from every other zone, where no Q gives another sector's address: the drive's time for
+   the same pattern with Q in place. The pattern runs three times, the zone and the control
    taking turns to go first. Each read is timed alone, from sending the command to its
-   completion, as the protection times it. The run starts are chosen among the sectors the dump
-   holds as readable data sectors, since sectors without a valid sync fail in a drive; a read
-   that fails is still timed and keeps its sense code.
-4. At most the 8 largest zones are timed. A measurement stops after 20 minutes, or after 50
-   reads in a row fail, and keeps what it timed. Zones in audio tracks, which READ(10) does not
-   read, are listed untimed.
+   completion, as the protection times it. The run starts and the single reads are chosen among
+   the sectors the dump holds as readable data sectors, since sectors without a valid sync fail
+   in a drive; a read that fails is still timed and keeps its sense code.
+4. At most the 8 largest zones are timed, of those where more than 12 sectors follow the
+   track's INDEX 01, so a run fits. A measurement stops after 20 minutes, or after 50 reads in a
+   row fail, and keeps what it timed. Zones in audio tracks, which READ(10) does not read, are
+   listed untimed.
 5. Storage: every read (its sector, the Q address the dump holds for it, its time and any error)
    and the record go into `archival/<name>.qseek.json` beside the dump, and the record into the
    manifest's `source.qSeek`. The copies do not carry it: no image format has a place for read
    times, and the file sits with the `.subcode` whose zones it times.
 6. `disc-archiver qseek` times a disc dumped before, in any drive, after the same-disc check of
-   `disc-archiver dpm` (ADR 0051 decision 7). `--at` adds runs from given sectors of a zone, such
-   as the ones a protection is seen to read. A measurement stopped early does not replace one
-   that was not.
+   `disc-archiver dpm` (ADR 0051 decision 7). `--at` adds runs from given sectors of a timed
+   zone, such as the ones a protection is seen to read, and refuses a sector no run of a timed
+   zone can start at. A measurement stopped early does not replace one that was not.
 
 ## Consequences
 
@@ -62,7 +64,7 @@ it by hand later means inserting the disc again.
   needs them, and without inserting the disc again later.
 - An emulator can model a drive's hunting from the times of the zone against its control. The
   times are one drive's; a second drive's come from running `disc-archiver qseek` there.
-- A rip of such a disc takes some minutes longer: about 200 reads a zone and repeat, each up to
+- A rip of such a disc takes some minutes longer: about 160 reads a zone and repeat, each up to
   a turn and the hunting, and longer where reads fail.
 - The measurement has been tested against a simulated drive only. Whether a real drive's hunting
   shows as this design expects is unknown until the owner runs it.

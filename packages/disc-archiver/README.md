@@ -195,7 +195,8 @@ It looks for zones in the [subchannel](#subchannel) redumper read: stretches of 
 least 16 Q frames with a good CRC give another sector's address, none more than 16 sectors from
 the next. Whenever a data track has one, `rip` times reads there, with no option needed;
 `--qseek never` turns it off, and the manifest then lists the zones it skipped. For each zone, at
-most the 8 largest:
+most the 8 largest of those where more than 12 sectors follow the track's INDEX 01, so a run
+fits:
 
 - runs of a pattern a protection was seen to read: from a sector `E`, the sectors `E`, `E-2`,
   `E-4`, `E-6`, then `E-6` to `E-12`, then `E-5` to `E-11`, each descending by two. The runs start
@@ -203,9 +204,9 @@ most the 8 largest:
   sectors (a valid sync and header), since the others fail in a drive;
 - single reads of the zone's first, middle and last readable sectors, each after a read of the
   first data track's first sector, so the drive comes from far away;
-- the same reads in a control window of the zone's size, at least 1,000 sectors away in a data
-  track, where every Q gives its own sector's address. A shorter window is taken when no window of
-  that size is clear.
+- the same reads in a control window of the zone's size, in a data track, at least 1,000 sectors
+  from the zone and from every other zone, where no Q gives another sector's address. A shorter
+  window is taken when no window of that size is clear.
 
 The pattern is read `--qseek-repeats` times (3), the zone and the control taking turns to go
 first. Each read is one sector, READ(10) with Force Unit Access so the drive goes to the disc, at
@@ -231,11 +232,12 @@ drive. The subchannel file read from the disc has to be beside the cue sheet (re
 `<name>.subcode`). It checks that the disc in the drive is the dumped one, as
 [`disc-archiver dpm`](#data-positions-dpm) does, refuses another disc with exit code 3, and writes
 `archival/<name>.qseek.json`. `--at <LBA>` (repeatable) adds a run from that sector, which has to
-lie in a zone of a data track at least 12 sectors after its start, and one from the same place in
-the control: give the sectors a protection was seen to read. `--repeats` sets the repeats. An
-existing timing is kept unless `--replace` is given, and a timing stopped early does not replace a
-complete one. The record adds `separate`: the archiver version, `sameDisc` (what the check
-compared) and `at`. A disc whose subchannel has no zone is not read: the command prints a record
+lie in a zone that is timed, at least 12 sectors after its start and its track's INDEX 01, and one
+from the same place in the control: give the sectors a protection was seen to read. Another
+sector is refused before the disc is read. `--repeats` sets the repeats. An existing timing is
+kept unless `--replace` is given, and a timing stopped early does not replace a complete one. The
+record's `file` is the file's name, and it adds `separate`: the archiver version, `sameDisc`
+(what the check compared) and `at`. A disc whose subchannel has no zone is not read: the command prints a record
 with `status` `none` and writes nothing. Exit codes: `0` timed (or no zone), `1` stopped early,
 refused or failed, `3` another disc.
 
@@ -619,8 +621,9 @@ My Game/
   gives no address (`otherModes`: a catalog number or ISRC frame, another mode, or an invalid
   time). `refused` adds `reason`, and no copy carries the file. When a `.subcode` and a `.sub` were
   both tried, `otherRefused` lists the records of the refused ones besides this file.
-  `qSeek` is the [Q timing](#q-timing). It is null when the copy's source has no subchannel read
-  from the disc. Otherwise it holds `status`:
+  `qSeek` is the [Q timing](#q-timing). It is null for a rip whose dump has no subchannel read
+  from the disc, and for a `convert` whose source has no `.qseek.json` beside it. Otherwise it
+  holds `status`:
   - `none`: no zone; `reason` says so and `zones` is `[]`.
   - `measured`: every planned read was made. `stopped`: the time limit or a row of failed reads
     ended it early, as `reason` says, and what was timed is kept. Both hold `trigger` (the
@@ -629,7 +632,8 @@ My Game/
     before a run's start that it reads, in order), `timedReads`, `failedReads`, `seconds` and
     `file` (the `.qseek.json`, relative to the output folder).
   - `unavailable`: it could not run, and `reason` says why: not on Windows, the drive could not be
-    opened, or every zone lies in an audio track.
+    opened, every zone lies in an audio track, or no zone of a data track has more than 12 sectors
+    after INDEX 01.
   - `skipped`: `--qseek never` kept it from running.
   - `besideSource`, for `convert` of a cue sheet with a `.qseek.json` beside it: `file` and
     `measurement`, the record of the rip or `disc-archiver qseek` run that wrote it.
