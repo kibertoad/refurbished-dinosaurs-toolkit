@@ -1,0 +1,196 @@
+namespace RefurbishedDinosaurs.LiftChecker.Tests;
+
+using Xunit;
+
+public sealed class ProgramTests {
+    private static (int Exit, string Output, string Error) Run(params string[] args) {
+        StringWriter output = new();
+        StringWriter error = new();
+        return (Program.Run(args, output, error), output.ToString(), error.ToString());
+    }
+
+    [Fact]
+    public void VersionNamesTheCheckerAndThePinnedSpice86() {
+        (int exit, string output, _) = Run("version");
+        Assert.Equal(0, exit);
+        Assert.Contains("checker RefurbishedDinosaurs.LiftChecker ", output);
+        Assert.Matches(@"spice86 https://github\.com/OpenRakis/Spice86@[0-9a-f]{40}", output);
+    }
+
+    [Theory]
+    [InlineData]
+    [InlineData("replace")]
+    [InlineData("check", "--config")]
+    [InlineData("check", "stray")]
+    public void AnUnknownCommandOrAMalformedOptionIsAUsageError(params string[] args) {
+        (int exit, _, string error) = Run(args);
+        Assert.Equal(2, exit);
+        Assert.Contains("Usage:", error);
+    }
+
+    [Fact]
+    public void AMissingRequiredOptionIsAUsageError() {
+        using SyntheticProgram program = new();
+        (int exit, _, string error) = Run("inventory", "--config", program.ConfigPath);
+        Assert.Equal(2, exit);
+        Assert.Contains("--game-dir is required", error);
+    }
+
+    [Fact]
+    public void ARepositoryWithoutCoverageIsRefused() {
+        using SyntheticProgram program = new();
+        (int exit, _, string error) = Run("inventory", "--config", program.ConfigPath, "--game-dir", program.GameDir, "--repository", program.Root);
+        Assert.Equal(1, exit);
+        Assert.Contains("has no coverage folder", error);
+    }
+
+    [Fact]
+    public void AConfigWithoutARequiredFieldIsRefused() {
+        using SyntheticProgram program = new();
+        File.WriteAllText(program.ConfigPath, """{ "build": "BLD-TEST-1.0" }""");
+        (int exit, _, string error) = program.Run("inventory");
+        Assert.Equal(1, exit);
+        Assert.Contains("required", error);
+    }
+}
+
+public sealed class InventoryTests {
+    private static string Write(string text) {
+        string path = Path.Join(Path.GetTempPath(), "lift-checker-tests", Guid.NewGuid().ToString("N") + ".tsv");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, text);
+        return path;
+    }
+
+    [Fact]
+    public void ReadsRowsAndTheirBodyRanges() {
+        Inventory inventory = Inventory.Load(Write(Inventory.Header + "\n1000:0010\t6\tone\t\t\tnone\t\n1000:0020\t8\ttwo\t\t1000:0020..1000:0024 1000:FFFC..1000:0000\tlifted\t\n"));
+        Assert.Equal([(0x1000, 0x10, 0x16)], inventory.Rows[0].BodyRanges);
+        // A range that ends at the end of its segment ends at 0x10000.
+        Assert.Equal([(0x1000, 0x20, 0x24), (0x1000, 0xFFFC, 0)], inventory.Rows[1].BodyRanges);
+    }
+
+    [Fact]
+    public void RefusesAnotherHeaderOrAShortRow() {
+        Assert.Throws<InvalidDataException>(() => Inventory.Load(Write("start\tsize\n1000:0010\t6\n")));
+        Assert.Throws<InvalidDataException>(() => Inventory.Load(Write(Inventory.Header + "\n1000:0010\t6\tone\n")));
+    }
+
+    [Fact]
+    public void RefusesARangeThatCrossesSegments() {
+        Inventory inventory = Inventory.Load(Write(Inventory.Header + "\n1000:0010\t6\tone\t\t1000:0010..1001:0006\tnone\t\n"));
+        Assert.Throws<InvalidDataException>(() => inventory.Rows[0].BodyRanges);
+    }
+
+    [Fact]
+    public void MapsTheInventorysNotationToTheRunsLoadSegment() {
+        AddressMap map = new(inventorySegment: 0x1000, loadSegment: 0x017E);
+        Assert.Equal(((ushort)0x017E, (ushort)0x0014), map.ToRun(0x1000, 0x0014));
+        Assert.Equal(((ushort)0x1000, (ushort)0x0014), map.ToInventory(0x017E, 0x0014));
+        Assert.Throws<InvalidDataException>(() => AddressMap.ReadInitialCs([0x4E, 0x45]));
+    }
+}
+
+public sealed class ComparisonTests {
+    // The stack segment's base is 0x20000 and the function was entered with SP 0x100.
+    private static readonly Registers Entry = new() { Ss = 0x2000, Esp = 0x100 };
+
+    [Fact]
+    public void WritesToDifferentAddressesMayComeInAnotherOrder() {
+        Comparison comparison = new(Entry, lowestStack: 0xFC);
+        comparison.CompareEvents(["W 00500=01", "W 00501=02", "OUT 0060 8 01"], ["W 00501=02", "W 00500=01", "OUT 0060 8 01"]);
+        Assert.Null(comparison.Difference);
+        Assert.Empty(comparison.Notes);
+    }
+
+    [Fact]
+    public void TheBytesOneAddressReceivesMustMatchInOrder() {
+        Comparison comparison = new(Entry, lowestStack: 0xFC);
+        comparison.CompareEvents(["W 00500=01", "W 00500=02"], ["W 00500=02", "W 00500=01"]);
+        Assert.Equal("before the first other event: 00500 receives 01 02 in the original and 02 01 in the lifted copy", comparison.Difference);
+    }
+
+    [Fact]
+    public void AWriteMayNotMoveAcrossAnotherEvent() {
+        Comparison comparison = new(Entry, lowestStack: 0xFC);
+        comparison.CompareEvents(["W 00500=01", "OUT 0060 8 01"], ["OUT 0060 8 01", "W 00500=01"]);
+        Assert.NotNull(comparison.Difference);
+    }
+
+    [Fact]
+    public void OtherEventsCompareInOrderAndToTheEnd() {
+        Comparison different = new(Entry, lowestStack: 0xFC);
+        different.CompareEvents(["INT 21"], ["INT 10"]);
+        Assert.Equal("event 0: original 'INT 21', lifted 'INT 10'", different.Difference);
+        Comparison longer = new(Entry, lowestStack: 0xFC);
+        longer.CompareEvents(["INT 21"], ["INT 21", "INT 10"]);
+        Assert.Equal("event 1: the lifted copy goes on with 'INT 10'", longer.Difference);
+    }
+
+    [Fact]
+    public void AFrameRegionDifferenceIsANoteAndADifferenceAtTheEntrySpIsNot() {
+        Comparison frame = new(Entry, lowestStack: 0xFC);
+        frame.CompareEvents(["W 200FC=AA"], ["W 200FC=BB"]);
+        Assert.Null(frame.Difference);
+        Assert.Single(frame.Notes);
+        // The push margin reaches 8 bytes below the lowest SP.
+        Assert.True(frame.InFrame(0x200F4));
+        Assert.False(frame.InFrame(0x200F3));
+        Comparison caller = new(Entry, lowestStack: 0xFC);
+        caller.CompareEvents(["W 20100=AA"], ["W 20100=BB"]);
+        Assert.NotNull(caller.Difference);
+    }
+
+    [Fact]
+    public void MemoryAtTheEndDiffersOutsideTheFrameOrOnlyInsideIt() {
+        byte[] original = new byte[0x30000];
+        byte[] lifted = new byte[0x30000];
+        lifted[0x200FD] = 1;
+        Comparison inFrame = new(Entry, lowestStack: 0xFC);
+        inFrame.CompareMemory(original, lifted, frameOnlyAsNote: true);
+        Assert.Null(inFrame.Difference);
+        Assert.Equal("memory at the end differs in 1 bytes of the frame region", Assert.Single(inFrame.Notes));
+        lifted[0x00500] = 1;
+        Comparison outside = new(Entry, lowestStack: 0xFC);
+        outside.CompareMemory(original, lifted, frameOnlyAsNote: true);
+        Assert.Equal("memory at the end differs at 00500: 00/01", outside.Difference);
+    }
+
+    [Fact]
+    public void RegistersCompareInFullAndFlagsUnderTheMask() {
+        Registers original = new() { Eax = 7, Flags = 0x0002 };
+        Assert.Empty(Registers.Differences(original, original with { Flags = 0x8002 }, CaseRunner.FlagMask));
+        Assert.Equal(["EAX 7/8", "FLAGS 0/1"], Registers.Differences(original, original with { Eax = 8, Flags = 0x0003 }, CaseRunner.FlagMask));
+    }
+}
+
+public sealed class InventoryUpdateTests {
+    // start, method, cases, agree, disagree, original failures, branch outcomes, reached, unreached,
+    // indirect jumps, decode problem
+    private static string[] Report(string method = "f_1000_0010_10010", int cases = 2, int agree = 2, int failures = 0,
+        int outcomes = 2, int reached = 2, string indirect = "", string decode = "") =>
+        ["1000:0010", method, $"{cases}", $"{agree}", $"{cases - agree}", $"{failures}", $"{outcomes}", $"{reached}", "", indirect, decode];
+
+    [Fact]
+    public void AFunctionWithoutAGeneratedMethodIsNone() {
+        Assert.Equal("none", InventoryUpdate.Decide(null).State);
+        Assert.Equal("none", InventoryUpdate.Decide(Report(method: "")).State);
+    }
+
+    [Fact]
+    public void AFunctionWhoseOriginalCopyFailedIsStuck() {
+        Assert.Equal("stuck", InventoryUpdate.Decide(Report(agree: 1, failures: 1)).State);
+    }
+
+    [Theory]
+    [InlineData(2, 2, 2, "", "")]
+    [InlineData(2, 1, 2, "", "")]
+    [InlineData(2, 2, 1, "", "")]
+    [InlineData(2, 2, 2, "1000:0012", "")]
+    [InlineData(2, 2, 2, "", "the body does not decode to its end")]
+    [InlineData(0, 0, 0, "", "")]
+    public void AGeneratedFunctionIsLiftedWhileTheComparisonHasGaps(int cases, int agree, int reached, string indirect, string decode) {
+        Assert.NotEmpty(InventoryUpdate.ComparisonGaps);
+        Assert.Equal("lifted", InventoryUpdate.Decide(Report(cases: cases, agree: agree, reached: reached, indirect: indirect, decode: decode)).State);
+    }
+}

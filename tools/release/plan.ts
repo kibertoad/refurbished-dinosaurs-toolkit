@@ -67,6 +67,14 @@ export const PACKAGES: ReleasedPackage[] = [
     paths: ["packages/dotnet/", "global.json"],
     tagPrefix: "scientific-method-dotnet@",
   },
+  {
+    // A .NET tool with its own version: it bundles Spice86 at a pinned commit, which the runtime
+    // packages have nothing to do with.
+    name: "dinorefurb-lift-checker",
+    ecosystem: "nuget",
+    paths: ["packages/lift-checker/", "global.json"],
+    tagPrefix: "dinorefurb-lift-checker@",
+  },
 ];
 
 export const BUMPS = ["major", "minor", "patch"] as const;

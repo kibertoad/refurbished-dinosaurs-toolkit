@@ -22,21 +22,22 @@ The workflow runs only when a push changes `.changeset/`, an npm package or the 
 
 ## PyPI and NuGet: release labels
 
-The PyPI packages are versioned independently. The .NET packages share a NuGet version.
+The PyPI packages are versioned independently. The .NET runtime packages share a NuGet version;
+the lift checker has its own.
 Release paths and tag prefixes are defined in `tools/release/plan.ts`.
 
 1. A pull request that changes `packages/scientific-method-engine/`, `packages/disc-archiver/`,
-   `packages/dosbox-session/`, `packages/dotnet/` or `global.json` carries exactly one of the labels `release:major`,
+   `packages/dosbox-session/`, `packages/dotnet/`, `packages/lift-checker/` or `global.json` carries exactly one of the labels `release:major`,
    `release:minor`, `release:patch` or `release:skip`. `release-label.yml` fails the pull request otherwise. The
    paths are listed in `tools/release/plan.ts`. The check reads the changed files with
    `tools/lib/changed-files.ts`, the same module CI uses to pick its jobs, so a file moved out of
    a package counts as a change to that package, and a path with non-ASCII characters matches as
    written.
 2. When it merges, `release-python.yml`, `release-disc-archiver.yml`,
-   `release-dosbox-session.yml` or `release-dotnet.yml` starts because its paths changed. Its plan job (`plan.ts release <package>`) lists every pull
+   `release-dosbox-session.yml` or `release-dotnet.yml` starts because its paths changed. Its plan job (`plan.ts release <package>`; `release-dotnet.yml` has one for the runtime packages and one for the lift checker) lists every pull
    request merged into the package's paths since the package's latest tag
    (`scientific-method-engine@X.Y.Z`, `dinorefurb-disc-archiver@X.Y.Z`,
-   `dinorefurb-dosbox-session@X.Y.Z` or `scientific-method-dotnet@X.Y.Z`; all of history when there is none) and reads their labels.
+   `dinorefurb-dosbox-session@X.Y.Z`, `scientific-method-dotnet@X.Y.Z` or `dinorefurb-lift-checker@X.Y.Z`; all of history when there is none) and reads their labels.
    When all of them carry `release:skip`, the run ends.
 3. Otherwise the next version is the latest tag's version (`0.0.0` when there is none) bumped by
    the largest of those labels. The publish job writes that version into the build, tests,
@@ -129,3 +130,8 @@ release run. That run's check fails, because it built another commit. To recover
 New runtime package IDs need NuGet trusted-publishing coverage before the first release. The
 workflow packs and pushes every packable project in RefurbishedDinosaurs.slnx; its existing
 scientific-method-dotnet tag series remains the shared version source.
+
+The lift checker's jobs are in the same workflow, so the same policy covers
+`RefurbishedDinosaurs.LiftChecker`. They check out Spice86 at the commit
+`packages/lift-checker/Spice86.props` pins, build and test against it, and push the tool package,
+which carries Spice86's assemblies ([ADR 0053](decisions/0053-lift-checker-bundles-pinned-spice86.md)).

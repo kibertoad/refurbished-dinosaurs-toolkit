@@ -17,6 +17,7 @@ jobs:
       disc-archiver: ${{ steps.areas.outputs.discArchiver }}
       dosbox-session: ${{ steps.areas.outputs.dosboxSession }}
       dotnet: ${{ steps.areas.outputs.dotnet }}
+      lift-checker: ${{ steps.areas.outputs.liftChecker }}
       documentation-action: ${{ steps.areas.outputs.documentationAction }}
       software-opengl: ${{ steps.areas.outputs.softwareOpenGl }}
       ghidra-scripts: ${{ steps.areas.outputs.ghidraScripts }}
@@ -137,6 +138,26 @@ jobs:
       - run: dotnet build packages/dotnet/RefurbishedDinosaurs.slnx --no-restore -v minimal
       - run: dotnet test --project packages/dotnet/RefurbishedDinosaurs.Core.Tests/RefurbishedDinosaurs.Core.Tests.csproj --no-restore --no-progress -v minimal
       - run: dotnet pack packages/dotnet/RefurbishedDinosaurs.slnx --no-build -c Debug --output artifacts
+  # Builds the lift checker against Spice86 at the pinned commit, runs its tests, which record and
+  # check a synthetic program in that Spice86, and packs the tool as it would be published.
+  lift-checker:
+    name: Lift checker
+    needs: changes
+    if: needs.changes.outputs.lift-checker == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - name: Check out the pinned Spice86
+        run: sh packages/lift-checker/checkout-spice86.sh "$RUNNER_TEMP/spice86"
+      - run: dotnet build packages/lift-checker/LiftChecker.slnx -p:Spice86Root="$RUNNER_TEMP/spice86" -v minimal
+      - run: dotnet test --project packages/lift-checker/tests/RefurbishedDinosaurs.LiftChecker.Tests.csproj -p:Spice86Root="$RUNNER_TEMP/spice86" --no-build --no-progress -v minimal
+      - run: dotnet pack packages/lift-checker/src/RefurbishedDinosaurs.LiftChecker.csproj -p:Spice86Root="$RUNNER_TEMP/spice86" --no-build -c Debug --output artifacts
   # Builds the standalone Disc Archiver download (no Python needed) on each platform players use,
   # with the pinned redumper, and starts both executables. The zips are kept for a week for trying.
   disc-archiver-bundle:

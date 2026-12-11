@@ -1,0 +1,56 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>RefurbishedDinosaurs.LiftChecker</AssemblyName>
+    <RootNamespace>RefurbishedDinosaurs.LiftChecker</RootNamespace>
+    <PackageId>RefurbishedDinosaurs.LiftChecker</PackageId>
+    <Description>Checks C# that Spice86 generates from a real-mode DOS program against the program's own code, function by function, on cases recorded from a run. Bundles Spice86 at a pinned commit.</Description>
+    <PackageTags>spice86;dos;lift;game-restoration;clean-room</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>dinorefurb-lift</ToolCommandName>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <CheckForOverflowUnderflow>false</CheckForOverflowUnderflow>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="$(Spice86Root)/src/Spice86/Spice86.csproj" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.9.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The tool reports the Spice86 it runs as the harness and generator revision. -->
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+      <_Parameter1>Spice86Repository</_Parameter1>
+      <_Parameter2>$(Spice86Repository)</_Parameter2>
+    </AssemblyAttribute>
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+      <_Parameter1>Spice86Commit</_Parameter1>
+      <_Parameter2>$(Spice86Commit)</_Parameter2>
+    </AssemblyAttribute>
+    <InternalsVisibleTo Include="RefurbishedDinosaurs.LiftChecker.Tests" />
+  </ItemGroup>
+
+  <!--
+    Spice86's UI packages bring native libraries for twenty runtimes, with their debugger symbols,
+    which would take the package past nuget.org's size limit. The tool keeps the natives of the
+    platforms it supports and no native symbols.
+  -->
+  <PropertyGroup>
+    <SupportedNativeRuntimes>;win-x64;win-arm64;linux-x64;linux-arm64;osx;</SupportedNativeRuntimes>
+  </PropertyGroup>
+  <Target Name="TrimBundledNatives" AfterTargets="ComputeResolvedFilesToPublishList">
+    <ItemGroup>
+      <_NativeToTrim Include="@(ResolvedFileToPublish)"
+                     Condition="$([System.String]::Copy('%(ResolvedFileToPublish.RelativePath)').Replace('\','/').StartsWith('runtimes/')) And ($([System.String]::Copy('%(ResolvedFileToPublish.RelativePath)').EndsWith('.pdb')) Or !$(SupportedNativeRuntimes.Contains(';$([System.String]::Copy('%(ResolvedFileToPublish.RelativePath)').Replace('\','/').Split('/')[1]);')))" />
+      <ResolvedFileToPublish Remove="@(_NativeToTrim)" />
+    </ItemGroup>
+  </Target>
+
+  <ItemGroup>
+    <None Include="../README.md" Pack="true" PackagePath="README.md" />
+    <!-- The package carries Spice86's assemblies, so it carries Spice86's licence and notice too. -->
+    <None Include="$(Spice86Root)/LICENSE;$(Spice86Root)/NOTICE" Pack="true" PackagePath="licenses/Spice86/" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,254 @@
+# RefurbishedDinosaurs.LiftChecker
+
+A checker for the lift that the work protocol describes, for real-mode DOS programs that
+[Spice86](https://github.com/OpenRakis/Spice86) runs and turns into C#. It records cases from a run
+of the original in Spice86, runs each function's generated C# against the original's own code on
+those cases, compares what the two did, and writes each function's lift state into the function
+inventory.
+
+It holds nothing of any game. What it knows about a program is in a config file the restoration
+keeps (see [The config](#the-config)), and everything it reads or writes from the game stays in
+`GAME_DIR/lift/`.
+
+## Installing
+
+A .NET tool, for .NET 10 on Windows, Linux or macOS:
+
+```sh
+dotnet tool install --global RefurbishedDinosaurs.LiftChecker
+dinorefurb-lift version
+```
+
+In a restoration, pin it in the tool manifest instead (`dotnet new tool-manifest`, then
+`dotnet tool install RefurbishedDinosaurs.LiftChecker --version <version>`), so every checkout runs
+the same checker.
+
+### The bundled Spice86
+
+The checker runs Spice86 in-process and needs Spice86 features that no nuget.org release of
+Spice86 has yet: an event for each DOS or BIOS service call and the check-build generator option
+(`--GeneratedCodeCheckBuild`), state capture and restore for the PIC and the PIT, and a hold on
+hardware interrupt delivery. The package is built against Spice86 from source at the commit that
+`Spice86.props` pins and carries Spice86's assemblies, with Spice86's licence and notice in
+`licenses/Spice86/`. `dinorefurb-lift version` prints that commit. The record, the generated code
+and the check all come from the bundled Spice86, so a restoration needs no Spice86 of its own for
+the checker. [ADR 0053](https://github.com/kibertoad/refurbished-dinosaurs-toolkit/blob/main/docs/decisions/0053-lift-checker-bundles-pinned-spice86.md)
+records the decision.
+
+## Commands
+
+```sh
+dinorefurb-lift record --config <file> --game-dir <dir> --installed <dir> --work <new run folder> [--frames <dir>] [--repository <dir>]
+dinorefurb-lift check --config <file> --game-dir <dir> --installed <dir> --work <same run folder> [--function SSSS:OOOO] [--repository <dir>]
+dinorefurb-lift inventory --config <file> --game-dir <dir> [--repository <dir>]
+dinorefurb-lift version
+```
+
+`record` and `check` run the original program, so under the work protocol they hold the machine's
+run lock, shared, as a run in another emulator does:
+`rust-dos lock shared --wait 5 -- dinorefurb-lift record ...`. The checker does not take the lock
+itself.
+
+`--game-dir` is the restoration's `GAME_DIR`. `--repository` is the restoration's checkout and
+defaults to the current directory; the inventory is `coverage/<build>/<inventoryFile>.tsv` in it,
+with its `.provenance.tsv` beside it. `--installed` is an installation of the game, which goes on
+C: as the config says.
+
+Exit codes: 0 when the command finished, 1 when it failed (a missing or malformed file, an
+executable whose SHA-256 is not the config's, generated code that is not a check build or does
+not compile), 2 for a usage error.
+
+### record
+
+`record` makes the run's C: folder in `--work` as the config says, starts the program in Spice86
+with no window, no debugger servers, no sound output and Spice86's cycle clock
+(`--InstructionTimeScale`, `--ClockStartTime`, `--RenderingMode Sync`), and plays the config's
+input script, each key and mouse event at a fixed cycle through Spice86's input hub. It puts an
+execution breakpoint at the entry of every function in the inventory, mapped to where Spice86
+loaded the image (the CS the program starts with less the MZ header's initial CS).
+
+For the first `casesPerFunction` calls of each function, preferring calls whose registers differ
+from the calls already kept, it saves a case in `GAME_DIR/lift/cases/<file>/<start>/<n>/`: the
+registers and flags at entry, the first 1088 KiB of memory, the address the call returned to and
+whether it was near or far, the registers at the return, every port read the call made outside
+hardware interrupts, the files DOS had open, and the state of the interrupt controllers and the
+timer (Spice86's `Machine.CaptureDeviceState`). A call that never returns, or that reads ports more
+than 50,000 times, is not kept.
+
+Spice86 generates the C# as a check build (`--GeneratedCodeCheckBuild`), which prints a
+`ServiceCalled` statement before each direct call of a DOS or BIOS service, so that call reports
+itself to Spice86's service call observer as a call through the vector does; `check` refuses
+generated code without it. When the run ends at `stopAfterCycles`, Spice86 writes its dump to
+`--work/dump`, and the generated C# in it is copied to `GAME_DIR/lift/generated/<file>/`, so the
+cases and the generated code come from the same run. Beside the code, `lift-provenance.json` names
+the Spice86 that generated it and the checker that recorded it.
+
+`--frames` saves a BMP of the screen at each input step that names a frame, and at the end.
+
+Spice86 counts one cycle per instruction, a whole `REP MOVS` included, so the config's
+`instructionTimeScale` (cycles per emulated second) decides how much work the program does per
+timer tick. At 20,000,000 a screen that redraws every tick can take minutes of host time per
+emulated second; a lower value makes the run faster.
+
+### check
+
+`check` runs on a new copy of the C: folder, `--work/check-c`, which it deletes and makes again on
+each run, so files the program wrote during `record` or an earlier check are not in it. Files a
+copy writes stay written for the copies and cases after it.
+
+It compiles the generated code with Roslyn, after two changes that do not change what it computes:
+each `InterruptCall` reports the interrupt first, and a subclass overrides every generated
+function. In the subclass, the function under check runs as generated; every other one, and the
+function itself when it calls itself, runs the original's code from its own address until it
+returns past the frame its caller pushed. For each case it then restores memory and registers and
+runs two copies:
+
+- the original's code from the function's entry until it returns to the recorded address with the
+  stack above its entry level;
+- the function's generated method, callees as the original's code.
+
+Before each copy it puts the interrupt controllers and the timer back in the state the case saved,
+holds hardware interrupt delivery (`DualPic.HoldDelivery`) until the copy ends, opens the files DOS
+had open at the recorded call's entry at their handles and positions, and gives the copy the
+recorded port reads, per port and width in recorded order. No port access reaches a device during
+a check. Under the hold the controllers keep the masks the program set, no interrupt reaches the
+CPU, and the generated code's `CheckExternalEvents` leaves input and device events pending, as the
+interpreter does; the hold lists each request the CPU would have taken and where, which
+`cases.tsv` reports for the original's copy.
+
+Both copies log every memory write (address and byte), every port read and write (port, width,
+value), every DOS or BIOS service the function's own code calls (from Spice86's service call
+observer: vector, selector, service name and the inputs the service binds, or, for a service that
+binds none, the registers and flags), every other interrupt it raises (vector), every call it
+makes, and every jump into another function's code (target and all registers and flags there).
+Where the generated code jumps to another function's method (`return other();`), that function
+runs as the original's code until the case returns, and the original's copy stops following its
+own branches at the same point.
+
+The comparison follows the generated-code checker design in Spice86
+(`doc/generatedCodeChecker.md` on kibertoad/Spice86#1, section 4.7):
+
+- Events other than memory writes are compared pairwise, in order, and split each log into
+  segments.
+- Inside a segment, each address must receive the same sequence of bytes in both copies; the order
+  of writes to different addresses is free. With interrupt delivery held and every port access
+  starting a new segment, nothing can observe that order, and the interpreter and the generated
+  code do write equal bytes in different orders (a far return address: offset first in one,
+  segment first in the other).
+- A write in the frame region, the stack on the function's entry stack segment from the lowest
+  stack pointer either copy reached (less 8 bytes for a push no later event saw) up to the stack
+  pointer the function was entered with, that the other copy does not make, or makes with another
+  value, is a note and does not make the case disagree. The function pops that memory before it
+  returns, and only an interrupt handler could read it, which overwrites it in the original as
+  well. A case with notes is `agree with notes`, and the notes are in the reports. Writes at or
+  above the entry stack pointer, and below the frame region (with DS = SS, the data segment's
+  globals), compare in full.
+- After 200,000 events a copy only counts its other events and hashes them in order. Throughout
+  the copy it also counts the memory writes outside the frame region as the copy has reached it at
+  the time of each write. When either copy goes past 200,000 events, the two hashes, the two
+  counts of other events, the two counts of writes outside the frame and the memory at the end are
+  compared, with differences in the frame region as notes.
+- At the return the checker compares all registers and the flags CF, PF, AF, ZF, SF, TF, IF, DF
+  and OF. The design compares only the registers the generated method's calling convention lists
+  as outputs; this checker is stricter.
+
+Branch coverage comes from the original's copy: the checker decodes the function's body from the
+inventory's ranges with Spice86's instruction parser, lists each conditional branch (Jcc, LOOP,
+JCXZ) and each indirect jump, and records which way each branch went in each case.
+
+A copy ends without a return after the config's `cycleLimitPerCase` emulated CPU cycles or
+50,000,000 events, whichever comes first. Both are counted in the emulated machine, so a case's
+outcome does not depend on the host's speed. Spice86 counts a whole `REP` string instruction as
+one cycle, so a copy that fills video memory while it waits for a timer tick can write billions of
+bytes under the cycle limit; the event limit ends it. A case whose original copy does not return,
+or reads ports more often than the recorded call did, counts as a failure of the harness: that
+happens when the call waited for a hardware interrupt, whose delivery the check holds. The lifted
+copy of such a case is not run.
+
+The reports go to `GAME_DIR/lift/reports/<file>/`:
+
+- `functions.tsv`, per function: cases, agreeing, disagreeing, cases whose original copy failed,
+  branch outcomes reached and the unreached ones, indirect jumps, the first difference, cases with
+  notes and the first note, and the most cycles a copy of an agreeing case took;
+- `cases.tsv`, per case: result, event and cycle counts of both copies, the first difference, the
+  notes, whether the original copy returned the registers the recording saw, and the interrupts the
+  hold kept from the original's copy;
+- `summary.json`: the counts, and the `generator` (from `lift-provenance.json`), `checker` and
+  `harness` revisions.
+
+`--function` checks one function, writes `functions.partial.tsv`, `cases.partial.tsv` and
+`summary.partial.json`, and writes both copies' events to `reports/<file>/trace/`.
+
+### inventory
+
+`inventory` writes the lift states from `functions.tsv` into the inventory, and the three
+revisions from `summary.json` into its provenance file (`lift_generator`, `lift_checker`,
+`lift_harness`). A function with a generated method is `lifted`; `stuck` when the harness could not
+run the original copy of one of its cases to its return; and `verified` only when every case
+agrees, every branch outcome was reached, its body has no indirect jump and decodes to its end, and
+the comparison has no gap (below). A function with no generated method is `none`, and an
+`excluded` one keeps its state. The inventory must have the seven columns
+`start size name out_of_scope ranges lift lift_reason`.
+
+## The config
+
+One JSON file per executable, kept in the restoration. The checker refuses to start a program
+whose SHA-256 is not the config's.
+
+| Field | Meaning |
+|---|---|
+| `build` | The build ID, such as `BLD-CD-EN-1.0`. |
+| `inventoryFile` | The inventory's path under `coverage/<build>/` without `.tsv`, such as `@CD/GAME.EXE`. |
+| `sha256` | The SHA-256 of `startProgram`, in lower-case hex. |
+| `inventoryLoadSegment` | The segment, in hex, that the inventory's MZ notation loads the image at (Ghidra's default is `1000`). |
+| `driveC.foldersFrom` | A folder of `GAME_DIR` whose subfolders are copied to C:. |
+| `driveC.skipFolders` | Subfolders of `foldersFrom` that are not copied. |
+| `driveC.files` | Single files copied to C:, `from` relative to `GAME_DIR`, `to` relative to C:. |
+| `driveC.installationTo` | Where the `--installed` folder goes on C:. |
+| `driveC.installationFiles` | Files copied from inside the installation, `from` relative to it, `to` relative to C:. |
+| `startProgram` | The program to start, relative to C:. |
+| `spice86Arguments` | Spice86 options added to the ones the checker always gives, such as `["--SbType", "Sb16"]`. |
+| `instructionTimeScale` | Emulated cycles per emulated second (default 20,000,000). |
+| `clockStartTime` | The emulated clock's start, so the dates the program reads repeat (default `1995-06-01T12:00:00Z`). |
+| `stopAfterCycles` | The cycle at which the record run ends. |
+| `casesPerFunction` | Cases kept per function (default 8). |
+| `input` | The input script: steps with a `cycle` and one of `key` (a Spice86 `PcKeyboardKey` name), `mouseMove` (x and y as shares of the screen) or `mouseButton` (`Left`, `Right` or `Middle`), with `pressed`; or a `frame` name for `--frames`. |
+| `cycleLimitPerCase` | Emulated cycles one copy of a case may run before it counts as not returning. |
+| `cycleLimitPerCaseBasis` | Where that value comes from: a measurement, such as the longest agreeing copy of an earlier check, or why there is none yet. |
+
+## What it does not compare
+
+While any of these gaps stands, `inventory` writes no function as `verified`, whatever its cases
+show, and prints the list:
+
+- memory writes are compared by byte, so the width of a write is not compared;
+- device state that Spice86 keeps in C# objects other than the PIC and the PIT (VGA, DMA, Sound
+  Blaster, mouse driver, XMS driver, DOS beyond its open files) is not put back to the recorded
+  call's state;
+- file contents on C: are not put back to the recorded call's state: the check starts from a new
+  copy of the run's C: folder, and a file one copy writes stays written for the copies after it.
+
+Branch probes in generated code are not in Spice86, so branch coverage comes from the original's
+copy only.
+
+## Building from source
+
+The build needs a checkout of Spice86 at the commit `Spice86.props` pins, and refuses any other
+commit. `checkout-spice86.sh` makes one:
+
+```sh
+sh packages/lift-checker/checkout-spice86.sh <checkout>
+dotnet build packages/lift-checker/LiftChecker.slnx -p:Spice86Root=<checkout>
+dotnet test --project packages/lift-checker/tests/RefurbishedDinosaurs.LiftChecker.Tests.csproj -p:Spice86Root=<checkout>
+```
+
+Keep the checkout outside this repository, so that Spice86's projects do not pick up the toolkit's
+build settings. The tests record and check a synthetic program, assembled in
+`tests/SyntheticProgram.cs`, in the pinned Spice86. To move to another Spice86, change `Spice86Commit` in `Spice86.props`, check out
+that commit, run the tests, and release the change: the record, the generated code and the check
+all depend on it.
+
+## Output to keep
+
+None in the run folder. `--work` can be deleted after a run; the cases, generated code and reports
+in `GAME_DIR/lift/` are the results.
