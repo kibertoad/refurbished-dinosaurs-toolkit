@@ -91,6 +91,7 @@ def open_source(
     *,
     subchannel_suffixes: Collection[str] = tuple(subchannel.LAYOUTS),
     pregap_file: bool = True,
+    pregap_ignore: Collection[Path] = (),
 ) -> Iterator[Disc]:
     """Open a cue sheet, ISO, CloneCD, CHD, Alcohol 120% or Nero image as a Disc. A CHD is unpacked under ``work``.
 
@@ -99,7 +100,7 @@ def open_source(
     takes the subchannel file beside it, redumper's ``<name>.subcode`` or a deinterleaved
     ``<name>.sub`` (see :func:`attach_subchannel`), among the suffixes in ``subchannel_suffixes``,
     and, with ``pregap_file``, the first track's pregap before sector 0 from ``<name> (Track 0).bin``
-    beside it (see ``pregap.find``).
+    beside it (see ``pregap.find``), unless that file is among ``pregap_ignore``.
     """
     suffix = path.suffix.lower()
     if suffix == ".cue":
@@ -109,7 +110,7 @@ def open_source(
             disc.dpm = read_sidecar(sidecar)
         attach_subchannel(disc, path, log, subchannel_suffixes)
         if pregap_file:
-            disc.first_track_pregap = pregap.find(path, [t.source for t in disc.tracks], log)
+            disc.first_track_pregap = pregap.find(path, [t.source for t in disc.tracks], log, pregap_ignore)
         yield disc
     elif suffix == ".iso":
         yield read_iso(path)
@@ -1034,7 +1035,7 @@ def _manifest_disc_problem(disc: dict) -> str | None:  # type: ignore[type-arg]
     return None
 
 
-def check_against_manifest(disc: Disc, found: dict, manifest: dict) -> dict[str, object]:  # type: ignore[type-arg]
+def check_against_manifest(disc: Disc, found: dict, manifest: dict, *, pregap_held: bool = True) -> dict[str, object]:  # type: ignore[type-arg]
     """Compare a copy, and its fingerprint ``found``, with the disc a manifest records.
 
     The data track must match exactly. Each audio track of the manifest gets a ``status``:
@@ -1057,8 +1058,9 @@ def check_against_manifest(disc: Disc, found: dict, manifest: dict) -> dict[str,
     every audio track is ``matched`` or ``matched-shifted``.
 
     ``firstTrackPregap`` compares the first track's pregap file beside the copy's cue sheet with the
-    one the manifest's ``bincue-split`` copy holds (see :func:`pregap_against_manifest`). It does
-    not decide ``identified``: the area before sector 0 is no part of the disc's fingerprint.
+    one the manifest's ``bincue-split`` copy holds (see :func:`pregap_against_manifest`).
+    ``pregap_held`` is false when the copy is not a cue sheet, so has no place for such a file. It
+    does not decide ``identified``: the area before sector 0 is no part of the disc's fingerprint.
     """
     reference = manifest["disc"]
     differences: list[str] = []
@@ -1121,15 +1123,17 @@ def check_against_manifest(disc: Disc, found: dict, manifest: dict) -> dict[str,
         "differences": differences,
         "data": data,
         "audio": audio,
-        "firstTrackPregap": pregap_against_manifest(disc, manifest),
+        "firstTrackPregap": pregap_against_manifest(disc, manifest, pregap_held),
     }
 
 
-def pregap_against_manifest(disc: Disc, manifest: dict) -> dict[str, object] | None:  # type: ignore[type-arg]
+def pregap_against_manifest(disc: Disc, manifest: dict, held: bool = True) -> dict[str, object] | None:  # type: ignore[type-arg]
     """Compare the copy's first track's pregap file with the one the manifest's ``bincue-split``
     copy records, by size and SHA-256. The ``status`` is ``matched``, ``differs``, ``missing`` (the
-    manifest records one and the copy has none) or ``notInManifest`` (the copy has one and the
-    manifest records none); the result is None when neither has one."""
+    manifest records one and the copy has none), ``notHeld`` (the manifest records one and the copy
+    has no place for it: ``held`` is false, since only a cue sheet has the file beside it) or
+    ``notInManifest`` (the copy has one and the manifest records none); the result is None when
+    neither has one."""
     recorded = None
     for output in manifest.get("outputs") or []:
         lead = output.get("firstTrackPregap") if isinstance(output, dict) and output.get("format") == "bincue-split" else None
@@ -1139,7 +1143,7 @@ def pregap_against_manifest(disc: Disc, manifest: dict) -> dict[str, object] | N
     if recorded is None and mine is None:
         return None
     if mine is None:
-        return {"status": "missing", "manifestFile": recorded["path"]}  # type: ignore[index]
+        return {"status": "missing" if held else "notHeld", "manifestFile": recorded["path"]}  # type: ignore[index]
     if recorded is None:
         return {"status": "notInManifest", "file": mine.path.name}
     same = recorded.get("size") == mine.size and recorded.get("sha256") == mine.sha256()
@@ -1201,7 +1205,9 @@ def archive(
 
     ``source.firstTrackPregap`` is the first track's pregap file beside the dump's cue sheet (see
     ``pregap.PregapFile.record``), which the ``bincue-split`` copy carries, and null when there is
-    none. A drive's dump takes it only from redumper, which writes it.
+    none. A drive's dump takes it only from redumper, which writes it, and only when this run
+    wrote it: redumper writes none when the drive reads nothing before sector 0, so a file it left
+    unchanged is an earlier dump's.
     """
     from . import backends
 
@@ -1240,6 +1246,10 @@ def archive(
                 "leave out the reference format to copy with another backend"
             ) from None
         name = check_name(name or "disc")
+        # redumper writes the first track's pregap file only when the drive reads data before
+        # sector 0, so a rerun into the folders of an earlier dump (redumper's --overwrite) leaves
+        # that dump's file in place when it writes none. What is there now tells such a file apart.
+        earlier_pregap = pregap.stamps(output / "archival" / f"{name}.cue")
         log(f"Copying the disc in {drive} with {chosen.title}")
         ripped = backends.rip(chosen, drive, output / "archival", name, log, list(backend_args))
         dump = ripped.path
@@ -1290,9 +1300,16 @@ def archive(
                         f"subchannel: {left.name} beside the dump was not written by {chosen.title}, so it is not read. Move "
                         f"it out of {left.parent}: a later convert or check of {sheet.name} could take it as this disc's."
                     )
-        # Only redumper writes the first track's pregap file. One beside another backend's dump was
-        # left by an earlier copy into these folders, so it is not read, nor deleted.
+        # Only redumper writes the first track's pregap file. One beside another backend's dump, or
+        # one beside redumper's that this run left unchanged, was left by an earlier copy into these
+        # folders, maybe of another disc, so it is not read, nor deleted.
         pregap_file = chosen.id == "redumper"
+        pregap_ignore = pregap.unchanged(earlier_pregap) if pregap_file else []
+        for left in pregap_ignore:
+            log(
+                f"pregap: {left.name} beside the dump was not written by this run of {chosen.title}, so it is not read. "
+                f"Move it out of {left.parent}: a later convert or check of {name}.cue could take it as this disc's."
+            )
         if not pregap_file:
             for sheet in sorted({p for p in (ripped.path, dump) if p.suffix.lower() == ".cue"}):
                 for left in pregap.candidates(sheet):
@@ -1321,6 +1338,7 @@ def archive(
         dump = image
         subchannel_suffixes = tuple(subchannel.LAYOUTS)
         pregap_file = True
+        pregap_ignore = []
         name = check_name(name or image.stem)
         source = {
             "kind": "image",
@@ -1335,7 +1353,9 @@ def archive(
             "firstTrackPregap": None,
             "qSeek": None,
         }
-    with open_source(dump, output, log, subchannel_suffixes=subchannel_suffixes, pregap_file=pregap_file) as disc:
+    with open_source(
+        dump, output, log, subchannel_suffixes=subchannel_suffixes, pregap_file=pregap_file, pregap_ignore=pregap_ignore
+    ) as disc:
         source["subchannel"] = disc.subchannel_report
         _log_subchannel(disc, log)
         if disc.first_track_pregap is not None:

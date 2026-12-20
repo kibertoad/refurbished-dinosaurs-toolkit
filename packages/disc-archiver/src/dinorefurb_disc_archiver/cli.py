@@ -400,7 +400,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "firstTrackPregap": disc.first_track_pregap.record() if disc.first_track_pregap else None,
                 }
                 if manifest is not None:
-                    result["manifest"] = check_against_manifest(disc, found, manifest)
+                    # Only a cue sheet has the first track's pregap file beside it (see ``pregap``).
+                    held = arguments.input.suffix.lower() == ".cue"
+                    result["manifest"] = check_against_manifest(disc, found, manifest, pregap_held=held)
             print(json.dumps(result, indent=2))
             if redump_report is not None:
                 _log(f"redump: {redump.summary(redump_report)}")

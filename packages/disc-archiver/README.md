@@ -129,8 +129,12 @@ file that is empty or not whole 2,352-byte sectors is logged and not taken. So `
 can write it there when run again with the same image name. `check` prints
 what it took as `firstTrackPregap`, and with `--manifest` compares it with the file the manifest's
 `bincue-split` copy records (see [Checking a copy against a manifest](#checking-a-copy-against-a-manifest)).
-A `rip` with cdrdao or the data track copy does not read such a file left beside its dump by an
-earlier copy into the same folder, and logs it.
+A `rip` takes the file only when redumper wrote it in that run. cdrdao never writes one, and
+redumper writes none when the drive reads nothing before sector 0, so a file beside a cdrdao dump,
+or one beside redumper's that the run left unchanged (a rerun into the folders of an earlier dump
+with redumper's `--overwrite`), is an earlier dump's, maybe of another disc. The rip logs it,
+does not read it and leaves it in place. Move it away: a later `convert` or `check` of the dump's
+cue sheet could take it. The data track copy writes an ISO, which takes no such file.
 
 ### Drives redumper does not list
 
@@ -823,8 +827,10 @@ and every audio track is `matched` or `matched-shifted`. Otherwise the exit code
 
 `manifest.firstTrackPregap` compares the [first track's pregap](#the-first-tracks-pregap) file
 beside the copy's cue sheet with the one the manifest's `bincue-split` copy records, by size and
-SHA-256: `status` is `matched`, `differs`, `missing` (the manifest records one, the copy has none)
-or `notInManifest`, with the `file` and `manifestFile` compared. It is null when neither has one.
+SHA-256: `status` is `matched`, `differs`, `missing` (the manifest records one, the copy's cue
+sheet has none beside it), `notHeld` (the manifest records one, and the copy is a CloneCD, CHD,
+Alcohol 120%, Nero or ISO image, which has no place for it) or `notInManifest`, with the `file`
+and `manifestFile` compared. It is null when neither has one.
 It does not change `identified`, since the area before sector 0 is no part of the disc's
 fingerprint.
 

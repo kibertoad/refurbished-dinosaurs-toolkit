@@ -16,7 +16,7 @@ out and reports it instead (see ``pipeline.redump_check``).
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -59,15 +59,40 @@ def candidates(sheet: Path) -> list[Path]:
     return [sheet.with_name(sheet.stem + suffix) for suffix in SUFFIXES]
 
 
-def find(sheet: Path, named: Collection[Path], log: Log) -> PregapFile | None:
+def stamps(sheet: Path) -> dict[Path, tuple[int, int]]:
+    """The modification time (in nanoseconds) and size of each pregap file beside ``sheet`` now,
+    so that :func:`unchanged` can tell later which of them a program did not write."""
+    found = {}
+    for path in candidates(sheet):
+        if path.is_file():
+            status = path.stat()
+            found[path] = (status.st_mtime_ns, status.st_size)
+    return found
+
+
+def unchanged(earlier: Mapping[Path, tuple[int, int]]) -> list[Path]:
+    """The files of ``earlier`` (see :func:`stamps`) that are still there with the same
+    modification time and size, so were not written since."""
+    kept = []
+    for path, stamp in earlier.items():
+        if path.is_file():
+            status = path.stat()
+            if (status.st_mtime_ns, status.st_size) == stamp:
+                kept.append(path)
+    return kept
+
+
+def find(sheet: Path, named: Collection[Path], log: Log, ignore: Collection[Path] = ()) -> PregapFile | None:
     """The first track's pregap file beside the cue sheet ``sheet``, or None.
 
     ``named`` are the files the sheet names: a ``(Track 0).bin`` among them is one of its tracks,
-    not this file. A file that is empty or not whole 2,352-byte sectors is logged and not taken.
+    not this file. ``ignore`` are files beside the sheet that are not this disc's, such as one an
+    earlier dump left in the folder (see ``pipeline.archive``); they are not taken. A file that is
+    empty or not whole 2,352-byte sectors is logged and not taken.
     """
-    listed = {p.resolve() for p in named}
+    skipped = {p.resolve() for p in (*named, *ignore)}
     for candidate in candidates(sheet):
-        if not candidate.is_file() or candidate.resolve() in listed:
+        if not candidate.is_file() or candidate.resolve() in skipped:
             continue
         size = candidate.stat().st_size
         if size == 0 or size % RAW_SECTOR:

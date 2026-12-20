@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from synthetic import SyntheticDisc, iso_image
 from test_redump import dat_xml, rom_xml, run
 
-from dinorefurb_disc_archiver import pregap
+from dinorefurb_disc_archiver import backends, pregap
 from dinorefurb_disc_archiver.cli import EXIT_OK
-from dinorefurb_disc_archiver.pipeline import MANIFEST_NAME, file_hashes
+from dinorefurb_disc_archiver.pipeline import MANIFEST_NAME, archive, file_hashes
+from dinorefurb_disc_archiver.profile import BUILTIN_PROFILES
 
 # 72 sectors, LBA -72 to -1, as redumper wrote for a SafeDisc 2.80 disc. Not zero, so a copy
 # that wrote zeros in its place would differ.
@@ -153,6 +156,57 @@ class PregapTests(unittest.TestCase):
         code, text, _ = run("check", "--input", str(sheet), "--manifest", str(manifest))
         self.assertEqual(code, EXIT_OK)
         self.assertEqual(json.loads(text)["manifest"]["firstTrackPregap"]["status"], "missing")
+
+    def test_check_of_a_copy_with_no_place_for_it_says_so_against_the_manifest(self) -> None:
+        # A CloneCD copy has no place for the file, so it has not lost one.
+        self.convert("--format", "bincue-split", "--format", "ccd")
+        out = self.dir / "out"
+        code, text, _ = run("check", "--input", str(out / "ccd" / "My Game.ccd"), "--manifest", str(out / MANIFEST_NAME))
+        self.assertEqual(code, EXIT_OK)
+        result = json.loads(text)["manifest"]
+        self.assertTrue(result["identified"])
+        self.assertEqual(result["firstTrackPregap"], {"status": "notHeld", "manifestFile": "bincue-split/My Game (Track 0).bin"})
+
+    def rip_with_redumper(self, written: bytes | None) -> tuple[dict, list[str]]:  # type: ignore[type-arg]
+        """A rip by a stand-in redumper into folders where an earlier dump left "Game (Track 0).bin"
+        (zeros, dated 2001), which writes that file with ``written`` this time, or not at all."""
+        out = self.dir / "drive"
+        left = out / "archival" / "Game (Track 0).bin"
+        left.parent.mkdir(parents=True)
+        left.write_bytes(bytes(len(LEAD)))
+        os.utime(left, ns=(1_000_000_000_000_000_000, 1_000_000_000_000_000_000))
+
+        def rip(backend: backends.Backend, drive: str, directory: Path, name: str, log: object, extra: object) -> backends.Dump:
+            sheet = SyntheticDisc(iso_image()).write_split(directory, name)
+            if written is not None:
+                (directory / f"{name} (Track 0).bin").write_bytes(written)
+            return backends.Dump(sheet)
+
+        logged: list[str] = []
+        with (
+            mock.patch.object(backends, "choose_backend", return_value=backends.backend_by_id("redumper")),
+            mock.patch.object(backends, "rip", rip),
+        ):
+            manifest = archive(
+                output=out, profile=BUILTIN_PROFILES["any"], log=logged.append, drive="E:", name="Game", backend="redumper",
+                formats=["bincue-split"],
+            )
+        return manifest, logged
+
+    def test_a_pregap_file_redumper_left_unchanged_is_an_earlier_dumps(self) -> None:
+        # A rerun with --overwrite whose drive reads nothing before sector 0 writes no pregap file.
+        manifest, logged = self.rip_with_redumper(None)
+        self.assertIsNone(manifest["source"]["firstTrackPregap"])
+        self.assertIsNone(manifest["outputs"][0]["firstTrackPregap"])
+        self.assertFalse((self.dir / "drive" / "bincue-split" / "Game (Track 0).bin").exists())
+        self.assertTrue((self.dir / "drive" / "archival" / "Game (Track 0).bin").is_file())
+        self.assertIn("pregap: Game (Track 0).bin beside the dump was not written by this run of", " ".join(logged))
+
+    def test_a_pregap_file_redumper_wrote_again_is_taken(self) -> None:
+        manifest, logged = self.rip_with_redumper(LEAD)
+        self.assertEqual(manifest["source"]["firstTrackPregap"]["file"], "Game (Track 0).bin")
+        self.assertEqual((self.dir / "drive" / "bincue-split" / "Game (Track 0).bin").read_bytes(), LEAD)
+        self.assertNotIn("not written by this run", " ".join(logged))
 
     def test_redumpers_two_digit_name_is_taken(self) -> None:
         self.lead.rename(self.lead.with_name("disc (Track 00).bin"))
