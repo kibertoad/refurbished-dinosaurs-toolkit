@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from .dpm import Dpm
+    from .pregap import PregapFile
     from .subchannel import SubchannelFile
 
 RAW_SECTOR = 2352
@@ -429,6 +430,9 @@ class Disc:
     # The manifest's ``source.subchannel``: what that file held, or why it was refused. None when
     # the source has no such file.
     subchannel_report: dict[str, object] | None = None
+    # The first track's pregap before sector 0, from a ``(Track 0).bin`` beside a cue sheet (see
+    # ``pregap``). Only ``bincue-split`` holds it.
+    first_track_pregap: PregapFile | None = None
 
     def __post_init__(self) -> None:
         if not self.tracks:

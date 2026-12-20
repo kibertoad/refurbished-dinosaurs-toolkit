@@ -46,7 +46,8 @@ Reading the disc (`--backend`):
 Asking for `--backend redumper` downloads it the same way, but fails rather than falling back.
 The backend's own files (redumper's `.scram`, `.subcode`, `.toc` and `.log`, for example) are
 kept unchanged in the `archival` folder. The subchannel redumper read goes into the
-`bincue-split` and `ccd` copies as well (see [Subchannel](#subchannel)).
+`bincue-split` and `ccd` copies as well (see [Subchannel](#subchannel)), and so does the first
+track's pregap before sector 0 into `bincue-split` (see [The first track's pregap](#the-first-tracks-pregap)).
 
 ### Subchannel
 
@@ -96,6 +97,44 @@ return them out of step with the data, are kept as read, and `source.subchannel.
 per track. redumper's `subchannelShift` correction is not applied: the file holds what the drive
 returned, so one whose Q frames are shifted over the whole disc is refused. Where such Q frames
 form zones in a data track, `rip` also times a drive's reads there (see [Q timing](#q-timing)).
+
+### The first track's pregap
+
+When the drive reads data in the area before sector 0, the last part of the first track's
+two-second pregap (LBA -150 to -1), redumper's split writes it beside its cue sheet as
+`archival/<name> (Track 0).bin`, and its log says `lead-in contains non-zero data (session: 1,
+sectors: 72/72)` or the like. The file holds raw 2,352-byte sectors that end at LBA -1: 72 sectors
+are LBA -72 to -1. A cue sheet starts track 1 at sector 0 and has no place for them, but some
+protections check sectors mastered there. SafeDisc 2.80, for example, reads 24 sectors between LBA
+-72 and -3, and a game whose image lacks them crashes or asks for its disc.
+
+The archiver keeps the file in the `bincue-split` copy as `<name> (Track 0).bin`, under the copy's
+name (`(Track 00)` from ten tracks on, as the copy numbers its track files), where a reader of the
+cue sheet looks for it: rust-dos takes `<cue name> (Track 0).bin` or `(Track 00).bin` beside a cue
+sheet as that pregap. The manifest records it in the `bincue-split` output's `files`, with its
+hashes, and in its `firstTrackPregap`: the `file`, the `sectors` it holds, the `first` LBA and the
+`origin` file it was copied from (null when the source has none). `source.firstTrackPregap` names
+the source's file. The copy's verification compares it with the source's file byte for byte. The
+other formats have no place for it, and their notes say which copy holds it.
+
+It is not a Redump track: Redump's DATs never list it. A comparison with a DAT leaves it out, so a
+copy that holds it still gets `matched`, and reports it in `redump.firstTrackPregap` (its `path`,
+`size` and `sectors`; null without one). See [Comparing with a Redump DAT](#comparing-with-a-redump-dat).
+
+`convert` and `check` take the file beside a cue sheet, named as the sheet: `<name> (Track 0).bin`,
+then `<name> (Track 00).bin`. A file the sheet names as one of its tracks is not this file, and a
+file that is empty or not whole 2,352-byte sectors is logged and not taken. So `convert` of
+`archival/<name>.cue` from a rip made before the archiver kept the file writes it into
+`bincue-split` now, without the disc. If `archival` lacks it, `redumper split`, which reads the `.scram`,
+can write it there when run again with the same image name. `check` prints
+what it took as `firstTrackPregap`, and with `--manifest` compares it with the file the manifest's
+`bincue-split` copy records (see [Checking a copy against a manifest](#checking-a-copy-against-a-manifest)).
+A `rip` takes the file only when redumper wrote it in that run. cdrdao never writes one, and
+redumper writes none when the drive reads nothing before sector 0, so a file beside a cdrdao dump,
+or one beside redumper's that the run left unchanged (a rerun into the folders of an earlier dump
+with redumper's `--overwrite`), is an earlier dump's, maybe of another disc. The rip logs it,
+does not read it and leaves it in place. Move it away: a later `convert` or `check` of the dump's
+cue sheet could take it. The data track copy writes an ISO, which takes no such file.
 
 ### Drives redumper does not list
 
@@ -272,7 +311,7 @@ Writing the copy (`--format`, repeat for several):
 
 | Format | Files | Holds |
 |---|---|---|
-| `bincue-split` | one `.bin` per track and a `.cue`, and a `.sub` when the source has a subchannel | Every raw sector, pregaps included: the Redump layout. The sheet keeps the source sheet's `CATALOG`, CD-Text (`TITLE`, `PERFORMER`, `SONGWRITER`), `ISRC`, `FLAGS` and sessions in the line order redumper writes, so a redumper dump's sheet is written back byte for byte. When the source has the [subchannel](#subchannel) read from the disc (a redumper dump), `<name>.sub` beside the sheet holds it deinterleaved from sector 0, 96 bytes a sector (about 32 MB for a full CD). When the source has [DPM data](#data-positions-dpm), `<name>.mds` beside the sheet is an Alcohol 120% descriptor of the same `.bin` files that holds it: a few KB for the tracks and about 24 KB of DPM data for a full CD, with no second copy of the sectors. A reader that times reads by DPM (rust-dos, CDEmu) opens the `.mds` instead of the `.cue`. |
+| `bincue-split` | one `.bin` per track and a `.cue`, a `.sub` when the source has a subchannel, and a `(Track 0).bin` when it has the first track's pregap | Every raw sector, pregaps included: the Redump layout. The sheet keeps the source sheet's `CATALOG`, CD-Text (`TITLE`, `PERFORMER`, `SONGWRITER`), `ISRC`, `FLAGS` and sessions in the line order redumper writes, so a redumper dump's sheet is written back byte for byte. When the source has the [subchannel](#subchannel) read from the disc (a redumper dump), `<name>.sub` beside the sheet holds it deinterleaved from sector 0, 96 bytes a sector (about 32 MB for a full CD). When the source has [DPM data](#data-positions-dpm), `<name>.mds` beside the sheet is an Alcohol 120% descriptor of the same `.bin` files that holds it: a few KB for the tracks and about 24 KB of DPM data for a full CD, with no second copy of the sectors. A reader that times reads by DPM (rust-dos, CDEmu) opens the `.mds` instead of the `.cue`. When the source has the [first track's pregap](#the-first-tracks-pregap) before sector 0 (redumper's `(Track 0).bin`), `<name> (Track 0).bin` beside the sheet holds it. |
 | `bincue` | one `.bin` and a `.cue` | The same in one file. Read by most tools and by the toolkit's `OriginalContentSource`. |
 | `ccd` | `.ccd`, `.img`, `.sub` | Every raw sector. The `.sub` holds the [subchannel](#subchannel) read from the disc when the source has it (a redumper dump), and otherwise one generated from the table of contents, labelled as generated. The archiver writes the catalog number, the indexes and the FLAGS a track's control field carries into the `.ccd`, and no ISRC codes or CD-Text. |
 | `chd` | `.chd` | Every raw sector, compressed by MAME's `chdman`. Needs `chdman`. chdman releases up to MAME 0.289 store no sessions; see [Sessions](#sessions). A CHD holds no catalog number, ISRC codes, FLAGS, indexes after INDEX 01 or CD-Text. |
@@ -428,8 +467,10 @@ Exit codes: `0` done and verified, `1` failed, `2` usage error or notice not acc
 yourself from [redump.org](https://redump.org/downloads/): the `.dat` file, or the `.zip` the site
 serves holding one `.dat`. The archiver never downloads a DAT. `rip` and `convert` also write
 `bincue-split`, the layout Redump lists, and compare its cue sheet and track files (a Redump entry
-lists no `.sub` or `.mds`, so those beside the sheet are not compared); `check` compares the `.cue` it is
-given and the track files it names. `check` refuses other inputs, and a cue sheet of another layout
+lists no `.sub`, `.mds` or [first track's pregap](#the-first-tracks-pregap) `(Track 0).bin`, so those
+beside the sheet are not compared); `check` compares the `.cue` it is given and the track files it
+names. The report's `firstTrackPregap` gives the `path`, `size` and `sectors` of the pregap file
+beside the sheet, which is not compared and does not change the outcome, and is null without one. `check` refuses other inputs, and a cue sheet of another layout
 (several tracks in one file, an ISO or WAVE file, a pregap no file holds), whose files could not
 match the DAT's. The comparison and its outcome are
 in the manifest's `redump` (in `check`'s output, its `redump`).
@@ -507,7 +548,9 @@ My Game/
     My Game.dpm.json    the DPM measurement (rip, when one ran, or disc-archiver dpm)
     My Game.qseek.json  the Q timing (rip, when the subchannel has a zone, or disc-archiver qseek)
   bincue-split/  My Game.cue, My Game (Track N).bin, My Game.sub (the subchannel, when the
-                 source has one), My Game.mds (with DPM data), PERSONAL-ARCHIVE-ONLY.txt
+                 source has one), My Game (Track 0).bin (the first track's pregap before
+                 sector 0, when the source has one), My Game.mds (with DPM data),
+                 PERSONAL-ARCHIVE-ONLY.txt
   bincue/        My Game.cue, My Game.bin, PERSONAL-ARCHIVE-ONLY.txt
   iso/           My Game.iso, PERSONAL-ARCHIVE-ONLY.txt
   files/         My Game/ (the disc's files), PERSONAL-ARCHIVE-ONLY.txt
@@ -627,6 +670,10 @@ My Game/
   gives no address (`otherModes`: a catalog number or ISRC frame, another mode, or an invalid
   time). `refused` adds `reason`, and no copy carries the file. When a `.subcode` and a `.sub` were
   both tried, `otherRefused` lists the records of the refused ones besides this file.
+  `firstTrackPregap` is the [first track's pregap](#the-first-tracks-pregap) file beside the cue
+  sheet the copies were written from: `file` (its name), `size`, `sectors` and `first` (the LBA of
+  its first sector; the last is -1). It is null when there is none (always for cdrdao and the data
+  track copy).
   `qSeek` is the [Q timing](#q-timing). It is null for a rip whose dump has no subchannel read
   from the disc, and for a `convert` whose source has no `.qseek.json` beside it. Otherwise it
   holds `status`:
@@ -659,7 +706,8 @@ My Game/
 - `outputs`: each format's files, with size, CRC32, MD5, SHA-1 and SHA-256 (the hashes disc
   databases such as Redump list, which `--dat` compares) and XXH3-128 (`xxh3`), what the
   format leaves out or generates (`notes`), for `game-dir` the `listing` of its files, for
-  `bincue-split` and `ccd` their `subchannel` (below), and its `verification`. Each disc image format is read back and compared by its layout and content
+  `bincue-split` and `ccd` their `subchannel` (below), for `bincue-split` its `firstTrackPregap`
+  (see [The first track's pregap](#the-first-tracks-pregap)), and its `verification`. Each disc image format is read back and compared by its layout and content
   hashes, and by the catalog number, ISRC codes, FLAGS, indexes after INDEX 01 and CD-Text it
   holds, each of which is compared when the source or the copy has it (a copy that drops, changes
   or adds one differs). The cue sheets of `bincue-split`, `bincue` and the `iso-*` formats hold
@@ -776,6 +824,17 @@ JSON report:
 
 `manifest.identified` is true, and the exit code `0`, when the data track and the track list match
 and every audio track is `matched` or `matched-shifted`. Otherwise the exit code is `3`.
+
+`manifest.firstTrackPregap` compares the [first track's pregap](#the-first-tracks-pregap) file
+beside the copy's cue sheet with the one the manifest's `bincue-split` copy records, by size and
+SHA-256: `status` is `matched`, `differs`, `missing` (the manifest records one, the copy's cue
+sheet has none beside it), `notHeld` (the manifest records one, and the copy is a CloneCD, CHD,
+Alcohol 120%, Nero or ISO image, which has no place for it) or `notInManifest`, with the `file`
+and `manifestFile` compared. It is null when neither has one.
+It does not change `identified` or the exit code, since the area before sector 0 is no part of
+the disc's fingerprint and another drive's copy of the disc may read it differently. A copy moved
+between machines should still give `matched`: `check` logs a `differs` or `missing` status, so a
+transfer that damaged or dropped the file shows even though the exit code is `0`.
 
 The tolerance is 3,528 samples (six sectors, 80 ms) in either direction. Drive read offsets in
 AccurateRip's list run from about -1,500 to +1,700 samples, so it covers an uncorrected rip from

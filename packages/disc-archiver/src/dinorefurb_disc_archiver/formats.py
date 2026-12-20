@@ -9,7 +9,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import ccd, isofs, mds, nrg, tools
+from . import ccd, isofs, mds, nrg, pregap, tools
 from .cue import CueFile, opening_address, render_cue, write_cue
 from .disc import COOKED_SECTOR, RAW_SECTOR, Disc, DiscError, NotDataSector, Track, block_data, describe_ranges, session_gap
 from .subchannel import SUB_SUFFIX
@@ -59,7 +59,9 @@ FORMATS: tuple[Format, ...] = (
         "BIN/CUE, one file per track",
         "The Redump layout: every raw sector of every track, pregaps included, one .bin per track. When the disc "
         "has DPM data, an Alcohol 120% .mds descriptor beside the cue sheet names the same .bin files and holds it. "
-        "When the source has the subchannel read from the disc (a redumper dump), a .sub beside the cue sheet holds it.",
+        "When the source has the subchannel read from the disc (a redumper dump), a .sub beside the cue sheet holds it. "
+        "When the source has the first track's pregap before sector 0 (redumper's (Track 0).bin), a (Track 0).bin beside "
+        "the cue sheet holds it.",
         complete=True,
         holds=CUE_METADATA,
         holder="a cue sheet",
@@ -186,6 +188,10 @@ class Output:
     # holds and what they cover, and its ``origin``: ``read`` from the disc or ``generated`` from
     # the table of contents. None when the copy has no subchannel file.
     subchannel: dict[str, object] | None = None
+    # For bincue-split: the ``(Track 0).bin`` holding the first track's pregap before sector 0
+    # (``file``), the ``sectors`` it holds, the ``first`` LBA (it ends at -1) and the ``origin``
+    # file it was copied from. None when the source has no such file.
+    pregap: dict[str, object] | None = None
 
     @property
     def descriptor(self) -> Path | None:
@@ -313,6 +319,19 @@ def write_bincue_split(disc: Disc, directory: Path, name: str) -> Output:
             + (", the gaps between sessions included" if len(disc.sessions) > 1 else "")
             + ". A reader that takes subchannel beside a cue sheet, such as rust-dos, finds it under the sheet's name."
         )
+    lead = None
+    if disc.first_track_pregap is not None:
+        source = disc.first_track_pregap
+        copy = directory / pregap.file_name(name, len(disc.tracks))
+        shutil.copyfile(source.path, copy)
+        written.append(copy)
+        lead = {"file": copy, "sectors": source.sectors, "first": -source.sectors, "origin": source.path.name}
+        notes.append(
+            f"{copy.name} holds the first track's pregap before sector 0 as the drive read it ({source.path.name}): "
+            f"{source.sectors} raw sectors, LBA {-source.sectors} to -1. A cue sheet has no place for them, and some "
+            "protections check sectors mastered there. A reader that takes such a file beside a cue sheet, such as "
+            "rust-dos, finds it under the sheet's name. It is no Redump track: a DAT does not list it."
+        )
     if disc.dpm is not None:
         if len(disc.sessions) == 1:
             written.append(mds.write_descriptor(disc, directory / f"{name}.mds", placements))
@@ -328,7 +347,7 @@ def write_bincue_split(disc: Disc, directory: Path, name: str) -> Output:
                 "The disc has DPM data, but no .mds descriptor was written beside the cue sheet: the archiver's "
                 "descriptors hold one session, and the disc has several."
             )
-    return Output("bincue-split", directory, sheet, written, notes, subchannel=record)
+    return Output("bincue-split", directory, sheet, written, notes, subchannel=record, pregap=lead)
 
 
 def write_bincue(disc: Disc, directory: Path, name: str) -> Output:

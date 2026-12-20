@@ -36,7 +36,9 @@ from dinorefurb_disc_archiver.profile import BUILTIN_PROFILES
 # steps of that disc; without it they log the info step of an unprotected one. STAND_IN_INFO_FAILS
 # makes "info" fail. STAND_IN_PVD_USE, hex bytes, starts the application use field of the dump's
 # primary volume descriptor with them when STAND_IN_ERRORS is set. STAND_IN_SUBCODE makes the disc
-# run leave a .subcode of the disc beside its cue sheet, as redumper does.
+# run leave a .subcode of the disc beside its cue sheet, as redumper does. STAND_IN_TRACK0, a number
+# of sectors, makes the disc run leave "<name> (Track 0).bin" of that many sectors beside its cue
+# sheet, as redumper's split does when the drive read data before sector 0.
 FAKE_REDUMPER = """\
 #!{python}
 import json, os, sys
@@ -120,6 +122,8 @@ if not exit_code:
         from dinorefurb_disc_archiver.cue import read_cue
         disc = read_cue(sheet)
         write_subcode(sheet, disc_subchannel([(t.number, t.start, t.end) for t in disc.tracks], disc.total_sectors))
+    if os.environ.get("STAND_IN_TRACK0"):
+        Path(folder, name + " (Track 0).bin").write_bytes(bytes([0x5A]) * 2352 * int(os.environ["STAND_IN_TRACK0"]))
 sys.exit(exit_code)
 """
 
@@ -218,6 +222,7 @@ class ProgramBackendTests(unittest.TestCase):
                 },
                 "dpm": None,
                 "subchannel": None,
+                "firstTrackPregap": None,
                 "qSeek": None,
             },
         )
@@ -492,6 +497,33 @@ class ProgramBackendTests(unittest.TestCase):
         self.assertEqual(split["subchannel"]["file"], "bincue-split/Game.sub")
         self.assertEqual(split["verification"]["status"], "matched")
         self.assertTrue((out / "archival" / "Game.subcode").is_file())
+
+    def test_a_reference_copy_keeps_the_first_tracks_pregap_redumper_wrote(self) -> None:
+        os.environ["STAND_IN_TRACK0"] = "72"
+        try:
+            out = self.dir / "out"
+            manifest = archive(output=out, profile=BUILTIN_PROFILES["any"], log=silent_log, drive="E:", name="Game", formats=["reference"])
+        finally:
+            del os.environ["STAND_IN_TRACK0"]
+        self.assertEqual(manifest["source"]["firstTrackPregap"]["file"], "Game (Track 0).bin")  # type: ignore[index]
+        split = manifest["outputs"][0]  # type: ignore[index]
+        self.assertEqual(split["firstTrackPregap"]["file"], "bincue-split/Game (Track 0).bin")
+        self.assertEqual(split["verification"]["status"], "matched")
+        copy = out / "bincue-split" / "Game (Track 0).bin"
+        self.assertEqual(copy.read_bytes(), (out / "archival" / "Game (Track 0).bin").read_bytes())
+
+    def test_a_pregap_file_beside_another_backends_dump_is_not_read(self) -> None:
+        archival = self.dir / "out" / "archival"
+        archival.mkdir(parents=True)
+        (archival / "Game (Track 0).bin").write_bytes(bytes(2352 * 4))
+        lines: list[str] = []
+        manifest = archive(
+            output=self.dir / "out", profile=BUILTIN_PROFILES["any"], log=lines.append, drive="/dev/sr0", name="Game",
+            backend="cdrdao", formats=["bincue-split"],
+        )
+        self.assertIsNone(manifest["source"]["firstTrackPregap"])  # type: ignore[index]
+        self.assertIsNone(manifest["outputs"][0]["firstTrackPregap"])  # type: ignore[index]
+        self.assertTrue(any("pregap: Game (Track 0).bin beside the dump was not written by" in line for line in lines))
 
     def test_a_reference_copy_does_not_fall_back_to_cdrdao(self) -> None:
         os.environ["DISC_ARCHIVER_REDUMPER"] = str(self.dir / "nowhere")
