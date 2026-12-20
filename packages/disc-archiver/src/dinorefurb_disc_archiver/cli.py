@@ -397,6 +397,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "checks": [c.as_json() for c in checks],
                     "redump": redump_report,
                     "subchannel": disc.subchannel_report,
+                    "firstTrackPregap": disc.first_track_pregap.record() if disc.first_track_pregap else None,
                 }
                 if manifest is not None:
                     result["manifest"] = check_against_manifest(disc, found, manifest)

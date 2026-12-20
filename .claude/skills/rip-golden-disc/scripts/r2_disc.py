@@ -8,7 +8,9 @@
 redumper's split .bin/.cue copies). bincue-split/ goes up only when `disc-archiver check --dat`
 gives `matched` for it, which means every track file equals one Redump entry's byte for byte and
 the cue sheet equals the entry's, at most after the archiver changes its FILE names, line endings,
-all-zero ISRC lines or an all-zero CATALOG line. Anything else (partial, notListed, mismatched) skips bincue-split/ and
+all-zero ISRC lines or an all-zero CATALOG line. The first track's pregap file `<name> (Track 0).bin`,
+which no Redump entry lists, is left out of that comparison and uploaded with bincue-split/.
+Anything else (partial, notListed, mismatched) skips bincue-split/ and
 exits 4 so the caller asks for manual validation. `--bincue-validated-by-hand` uploads it anyway, and is for
 when the user has validated the image and said so.
 
@@ -184,6 +186,10 @@ def gate(disc: Path, dat: Path | None) -> dict:
     Only ``matched`` passes, with every file of bincue-split/ compared. The archiver already counts a
     cue sheet as matching when it differs from the DAT's only in FILE names, line endings, all-zero
     ISRC lines or an all-zero CATALOG line, and lists those under ``cueSheetChanges``.
+
+    The one .bin that is not compared is ``<name> (Track 0).bin``, the first track's pregap before
+    sector 0, which no Redump DAT lists. The archiver names it in the report's
+    ``firstTrackPregap``; it is uploaded with the rest of bincue-split/.
     """
     if dat is None:
         raise SystemExit("no Redump DAT: pass --dat or set REDUMP_DAT")
@@ -200,10 +206,14 @@ def gate(disc: Path, dat: Path | None) -> dict:
     report = json.loads(done.stdout[start:])["redump"]
     on_disk = {p.name for p in cue.parent.iterdir() if p.suffix.lower() in (".bin", ".cue")}
     compared = {Path(f["path"]).name for f in report["files"]}
-    exact = report["status"] == "matched" and all(f["matched"] for f in report["files"]) and on_disk == compared
+    lead = report.get("firstTrackPregap")
+    companions = {Path(lead["path"]).name} if lead else set()
+    exact = (report["status"] == "matched" and all(f["matched"] for f in report["files"])
+             and on_disk - companions == compared)
     return {"exact": exact, "status": report["status"], "game": report.get("game"),
             "differences": report.get("differences", []), "candidates": report.get("candidates", []),
-            "unlisted": sorted(on_disk - compared), "cueSheetChanges": report.get("cueSheetChanges", [])}
+            "unlisted": sorted(on_disk - compared - companions), "cueSheetChanges": report.get("cueSheetChanges", []),
+            "firstTrackPregap": lead}
 
 
 def print_gate(result: dict) -> None:
@@ -214,6 +224,10 @@ def print_gate(result: dict) -> None:
         log(f"  cue sheet: equals the DAT's after changing its {', '.join(result['cueSheetChanges'])}")
     for c in result["candidates"][:4]:
         log(f"  nearest: {c.get('name', c)}")
+    if result["firstTrackPregap"]:
+        lead = result["firstTrackPregap"]
+        log(f"  first track's pregap: {Path(lead['path']).name} ({lead['size']:,} bytes, {lead['sectors']} sectors),"
+            " not in Redump DATs, uploaded with bincue-split")
     if result["unlisted"]:
         log(f"  bincue-split files the check did not compare: {', '.join(result['unlisted'])}")
 
