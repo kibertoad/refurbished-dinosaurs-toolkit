@@ -157,6 +157,23 @@ class PregapTests(unittest.TestCase):
         self.assertEqual(code, EXIT_OK)
         self.assertEqual(json.loads(text)["manifest"]["firstTrackPregap"]["status"], "missing")
 
+    def test_check_against_the_manifest_logs_a_damaged_or_dropped_file(self) -> None:
+        # The exit code leaves the file out, so the log is where a damaged transfer shows.
+        self.convert("--format", "bincue-split")
+        out = self.dir / "out"
+        sheet, manifest = out / "bincue-split" / "My Game.cue", out / MANIFEST_NAME
+        _, _, err = run("check", "--input", str(sheet), "--manifest", str(manifest))
+        self.assertNotIn("pregap:", err)
+        lead = out / "bincue-split" / "My Game (Track 0).bin"
+        lead.write_bytes(bytes(len(LEAD)))
+        code, _, err = run("check", "--input", str(sheet), "--manifest", str(manifest))
+        self.assertEqual(code, EXIT_OK)
+        self.assertIn("pregap: My Game (Track 0).bin differs from the manifest's bincue-split/My Game (Track 0).bin", err)
+        lead.unlink()
+        code, _, err = run("check", "--input", str(sheet), "--manifest", str(manifest))
+        self.assertEqual(code, EXIT_OK)
+        self.assertIn("no such file is beside My Game.cue", err)
+
     def test_check_of_a_copy_with_no_place_for_it_says_so_against_the_manifest(self) -> None:
         # A CloneCD copy has no place for the file, so it has not lost one.
         self.convert("--format", "bincue-split", "--format", "ccd")

@@ -831,8 +831,10 @@ SHA-256: `status` is `matched`, `differs`, `missing` (the manifest records one, 
 sheet has none beside it), `notHeld` (the manifest records one, and the copy is a CloneCD, CHD,
 Alcohol 120%, Nero or ISO image, which has no place for it) or `notInManifest`, with the `file`
 and `manifestFile` compared. It is null when neither has one.
-It does not change `identified`, since the area before sector 0 is no part of the disc's
-fingerprint.
+It does not change `identified` or the exit code, since the area before sector 0 is no part of
+the disc's fingerprint and another drive's copy of the disc may read it differently. A copy moved
+between machines should still give `matched`: `check` logs a `differs` or `missing` status, so a
+transfer that damaged or dropped the file shows even though the exit code is `0`.
 
 The tolerance is 3,528 samples (six sectors, 80 ms) in either direction. Drive read offsets in
 AccurateRip's list run from about -1,500 to +1,700 samples, so it covers an uncorrected rip from

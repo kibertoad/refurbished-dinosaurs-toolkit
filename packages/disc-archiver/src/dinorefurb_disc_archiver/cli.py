@@ -54,6 +54,21 @@ def _log(line: str) -> None:
     print(line, file=sys.stderr, flush=True)
 
 
+def _log_pregap_against_manifest(compared: dict[str, object] | None, copy: str) -> None:
+    """Say when the copy's first track's pregap file differs from the manifest's or is not there.
+
+    The exit code leaves the file out, as ``identified`` does, since another drive's copy of the
+    disc may read that area differently. A copy moved between machines should still hold the
+    manifest's file byte for byte, and the protections that read those sectors fail without it.
+    """
+    if compared is None or compared["status"] not in ("differs", "missing"):
+        return
+    if compared["status"] == "differs":
+        _log(f"pregap: {compared['file']} differs from the manifest's {compared['manifestFile']}; the exit code leaves it out.")
+    else:
+        _log(f"pregap: the manifest records {compared['manifestFile']}, and no such file is beside {copy}; the exit code leaves it out.")
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="disc-archiver",
@@ -408,6 +423,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 _log(f"redump: {redump.summary(redump_report)}")
                 if nearest := redump.candidates_summary(redump_report):
                     _log(f"redump: {nearest}")
+            if manifest is not None:
+                _log_pregap_against_manifest(result["manifest"]["firstTrackPregap"], arguments.input.name)  # type: ignore[index]
             failed = not all(c.matched for c in checks) or (redump_report is not None and redump_report["status"] == "mismatched")
             identified = manifest is None or result["manifest"]["identified"]  # type: ignore[index]
             return EXIT_MISMATCH if failed or not identified else EXIT_OK
