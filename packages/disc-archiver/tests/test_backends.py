@@ -36,7 +36,9 @@ from dinorefurb_disc_archiver.profile import BUILTIN_PROFILES
 # steps of that disc; without it they log the info step of an unprotected one. STAND_IN_INFO_FAILS
 # makes "info" fail. STAND_IN_PVD_USE, hex bytes, starts the application use field of the dump's
 # primary volume descriptor with them when STAND_IN_ERRORS is set. STAND_IN_SUBCODE makes the disc
-# run leave a .subcode of the disc beside its cue sheet, as redumper does. STAND_IN_TRACK0, a number
+# run leave a .subcode of the disc beside its cue sheet, as redumper does; "failing" breaks the Q CRC
+# of sector 5 in it, and "refine --refine-subchannel" then writes it whole and logs the correction,
+# and "split --overwrite" writes the disc's tracks again. STAND_IN_TRACK0, a number
 # of sectors, makes the disc run leave "<name> (Track 0).bin" of that many sectors beside its cue
 # sheet, as redumper's split does when the drive read data before sector 0.
 FAKE_REDUMPER = """\
@@ -61,6 +63,12 @@ if command == "refine":
     )
     with Path(folder, name + ".log").open("a") as appended:
         appended.write(refine_log)
+        if "--refine-subchannel" in sys.argv and Path(folder, name + ".subcode").is_file():
+            from synthetic import disc_subchannel, write_subcode
+            from dinorefurb_disc_archiver.cue import read_cue
+            disc = read_cue(Path(folder, name + ".cue"))
+            write_subcode(disc.origin, disc_subchannel([(t.number, t.start, t.end) for t in disc.tracks], disc.total_sectors))
+            appended.write("correction statistics: \\n  SCSI: 0 samples\\n  C2: 0 samples\\n  Q: 1 sectors\\n")
     if errors and errors.get("transient"):
         write_redumper_dump(folder, name, iso_image())
         remaining.write_text("[]")
@@ -80,10 +88,11 @@ if command in ("hash", "info"):
         appended.write("\\n".join([*header, *steps[first:stop]]) + "\\n")
     sys.exit(0)
 if command == "split":
-    if json.loads(remaining.read_text()) and "--force-split" not in sys.argv:
+    if remaining.is_file() and json.loads(remaining.read_text()) and "--force-split" not in sys.argv:
         print("error: data errors detected, unable to continue")
         sys.exit(4)
-    SyntheticDisc(iso_image(), audio_lengths=[]).write_split(folder, name)
+    # A dump stopped on data errors is of a data-only disc; split --overwrite writes the disc run's tracks again.
+    (SyntheticDisc(iso_image(), audio_lengths=[]) if errors else SyntheticDisc(iso_image())).write_split(folder, name)
     sys.exit(0)
 Path(args["image-path"], "argv.json").write_text(json.dumps(sys.argv[1:]))
 if args.get("drive") == "broken":
@@ -121,7 +130,10 @@ if not exit_code:
         from synthetic import disc_subchannel, write_subcode
         from dinorefurb_disc_archiver.cue import read_cue
         disc = read_cue(sheet)
-        write_subcode(sheet, disc_subchannel([(t.number, t.start, t.end) for t in disc.tracks], disc.total_sectors))
+        entries = bytearray(disc_subchannel([(t.number, t.start, t.end) for t in disc.tracks], disc.total_sectors))
+        if os.environ["STAND_IN_SUBCODE"] == "failing":
+            entries[5 * 96 + 22] ^= 0x01
+        write_subcode(sheet, bytes(entries))
     if os.environ.get("STAND_IN_TRACK0"):
         Path(folder, name + " (Track 0).bin").write_bytes(bytes([0x5A]) * 2352 * int(os.environ["STAND_IN_TRACK0"]))
 sys.exit(exit_code)
@@ -222,6 +234,7 @@ class ProgramBackendTests(unittest.TestCase):
                 },
                 "dpm": None,
                 "subchannel": None,
+                "subchannelRefine": None,
                 "firstTrackPregap": None,
                 "qSeek": None,
             },
@@ -497,6 +510,29 @@ class ProgramBackendTests(unittest.TestCase):
         self.assertEqual(split["subchannel"]["file"], "bincue-split/Game.sub")
         self.assertEqual(split["verification"]["status"], "matched")
         self.assertTrue((out / "archival" / "Game.subcode").is_file())
+
+    def test_redumper_reads_failing_subchannel_again_when_asked(self) -> None:
+        os.environ["STAND_IN_SUBCODE"] = "failing"
+        out = self.dir / "out"
+        manifest = archive(
+            output=out, profile=BUILTIN_PROFILES["any"], log=silent_log, drive="E:", name="Game", formats=["reference"], subchannel_retries=4
+        )
+        calls = json.loads((out / "archival" / "calls.json").read_text())
+        self.assertEqual([c[0] for c in calls], ["--drive=E:", "refine", "split"])
+        self.assertIn("--refine-subchannel", calls[1])
+        self.assertIn("--retries=4", calls[1])
+        self.assertIn("--overwrite", calls[2])
+        source = manifest["source"]
+        self.assertEqual(source["subchannelRefine"], {"retries": 4, "status": "refined", "corrected": 1})  # type: ignore[index]
+        self.assertEqual([t["crcFailing"] for t in source["subchannel"]["tracks"]], [0, 0, 0])  # type: ignore[index]
+        # The dump's configuration is the disc run's, not the refine run's.
+        self.assertEqual(source["driveConfiguration"]["sectorOrderSource"], "database")  # type: ignore[index]
+
+    def test_without_asking_the_failing_subchannel_is_kept(self) -> None:
+        os.environ["STAND_IN_SUBCODE"] = "failing"
+        manifest = archive(output=self.dir / "out", profile=BUILTIN_PROFILES["any"], log=silent_log, drive="E:", name="Game", formats=["reference"])
+        self.assertIsNone(manifest["source"]["subchannelRefine"])  # type: ignore[index]
+        self.assertEqual([t["crcFailing"] for t in manifest["source"]["subchannel"]["tracks"]], [1, 0, 0])  # type: ignore[index]
 
     def test_a_reference_copy_keeps_the_first_tracks_pregap_redumper_wrote(self) -> None:
         os.environ["STAND_IN_TRACK0"] = "72"

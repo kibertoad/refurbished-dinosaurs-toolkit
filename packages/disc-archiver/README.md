@@ -98,6 +98,47 @@ per track. redumper's `subchannelShift` correction is not applied: the file hold
 returned, so one whose Q frames are shifted over the whole disc is refused. Where such Q frames
 form zones in a data track, `rip` also times a drive's reads there (see [Q timing](#q-timing)).
 
+#### Reading failed Q frames again
+
+A drive misreads the subchannel of a few sectors in a dump, and a second dump of the same disc in
+the same drive misreads others: their Q frames fail their CRC, and `source.subchannel.tracks`
+counts them as `crcFailing`. Two ways lower that count.
+
+`rip --refine-subchannel N` (redumper only) has redumper read those sectors again once the disc is
+copied: `redumper refine --refine-subchannel --retries=N`, at 8x unless `--backend-arg` gives a
+`--speed`, with the drive's sector order given when the disc run detected it. redumper reads every
+sector whose stored Q fails its CRC (and every sector whose data is incomplete) up to N more
+times, and keeps the first entry it reads whose Q passes. It checks the CRC only, not the address
+the Q gives, and it has no mode that reads the subchannel alone. So the archiver skips it while
+data errors remain (see [Data errors](#data-errors)), and records why. redumper's split places the
+tracks' indexes from the Q frames, so `redumper split --overwrite` then writes the cue sheet and
+track files again; the track files come from the unchanged `.scram`. `source.subchannelRefine`
+records the run. A Q frame a protection pressed with a bad CRC fails every reread, at the cost of N
+reads of its sector.
+
+`convert --subchannel-from <cue sheet>`, repeated for each other dump, merges the subchannel of
+dumps made before into the copies' `.sub`, without the disc and without changing any dump's
+files. The `--input` dump is the base. A sector of a track keeps the base's entry, all 96 bytes,
+unless its Q fails its CRC there. It then takes the entry of the first other dump whose Q has a
+good CRC and gives the sector's own address. A good Q that gives another sector's address, as a
+protection may master it, or no address, is taken only when a second dump holds the same Q, since
+nothing else confirms it; `merge.unconfirmed` counts the sectors left failing for that reason. The
+gaps between sessions keep the base's entries. The merge is refused, and nothing written, when:
+
+- two dumps hold Q frames with a good CRC that differ in some sector: nothing says which one the
+  disc holds, and the error names the sectors;
+- a dump's tracks (catalog number, numbers, sessions, modes, flags, starts, pregaps, lengths) or
+  the bytes of its tracks' sectors differ from the base's. The Q frames only place sectors, so
+  equal sectors are what show that the dumps are of the same disc, read alike. A disc whose
+  sectors read differently each time, as some protections press them, cannot be merged;
+- a dump is not a cue sheet, has no subchannel file beside it that the archiver takes, or is
+  given twice.
+
+`merge.failingAlike` counts the sectors whose Q fails with the same 12 bytes in every dump. A
+mark pressed on the disc reads so; a misread rarely gives the same bytes twice, so reading such a
+sector again is unlikely to help. [ADR 0055](../../docs/decisions/0055-subchannel-from-several-dumps.md)
+gives the reasons for these rules.
+
 ### The first track's pregap
 
 When the drive reads data in the area before sector 0, the last part of the first track's
@@ -431,6 +472,9 @@ disc-archiver rip --drive /dev/sr0 --output ~/discs/game --format all --accept-p
 disc-archiver rip --drive E: --output "D:\Discs\My Game" --format reference --accept-personal-use
 disc-archiver convert --input "My Game.cue" --output ~/discs/game --format iso --format files \
     --accept-personal-use                                # formats from a copy you already have
+disc-archiver convert --input "D:\Discs\My Game\archival\My Game.cue" --output "D:\Discs\My Game merged" \
+    --subchannel-from "D:\Discs\My Game again\archival\My Game.cue" --format bincue-split \
+    --accept-personal-use                                # one subchannel from two dumps
 disc-archiver rip --drive E: --backend cdrdao --read-offset 6 --output out --accept-personal-use
 disc-archiver rip --drive E: --output out --format mds --dpm always --accept-personal-use  # StarForce
 disc-archiver dpm --drive E: --input "D:\Discs\My Game\archival\My Game.cue"   # DPM of a disc dumped before
@@ -454,7 +498,9 @@ downloading redumper. `rip --read-offset <samples>` corrects a cdrdao dump's aud
 read offset; it needs `--backend cdrdao` and is refused with any other backend, since redumper
 corrects the offset itself. `rip --dpm`, `--dpm-speed`, `--dpm-resolution` and `--dpm-passes`
 control the [DPM measurement](#data-positions-dpm), and `rip --qseek` and `--qseek-repeats` the
-[Q timing](#q-timing). `check` prints the copy's fingerprint as JSON, with the profile's
+[Q timing](#q-timing). `rip --refine-subchannel N` has redumper read the sectors whose subchannel
+Q failed its CRC again, and `convert --subchannel-from` merges the subchannel of several dumps of a
+disc (see [Reading failed Q frames again](#reading-failed-q-frames-again)). `check` prints the copy's fingerprint as JSON, with the profile's
 checks and, given `--manifest`, the comparison described in
 [Checking a copy against a manifest](#checking-a-copy-against-a-manifest). Progress goes to
 standard error and the summary to standard output.
@@ -669,7 +715,17 @@ My Game/
   CRC (`crcFailing`, a read error or a mark a protection pressed) and whose Q has a good CRC and
   gives no address (`otherModes`: a catalog number or ISRC frame, another mode, or an invalid
   time). `refused` adds `reason`, and no copy carries the file. When a `.subcode` and a `.sub` were
-  both tried, `otherRefused` lists the records of the refused ones besides this file.
+  both tried, `otherRefused` lists the records of the refused ones besides this file. `merged`
+  (`convert --subchannel-from`, see [Reading failed Q frames again](#reading-failed-q-frames-again))
+  keeps the base dump's `file`, `layout`, `firstSector` and `sectors`, has `tracks` counting the
+  merged Q frames, and adds `merge`: `dataSha256` (the SHA-256 of every track's sectors, which the
+  dumps share), `dumps` (for each dump, the base first: `cueSheet` as given, its subchannel `file`
+  and `layout`, `taken`, the sectors from 0 to the last lead-out whose entry came from it, and its
+  own `tracks`), `unconfirmed` and `failingAlike`.
+  `subchannelRefine` is redumper's reread of the sectors whose Q failed its CRC
+  (`rip --refine-subchannel`), null when it was not asked for: `retries`, `status` (`refined`, or
+  `skipped` with `reason` while data errors remain) and `corrected`, the Q frames redumper's
+  correction statistics say it corrected (null when it did not run or its log does not say).
   `firstTrackPregap` is the [first track's pregap](#the-first-tracks-pregap) file beside the cue
   sheet the copies were written from: `file` (its name), `size`, `sectors` and `first` (the LBA of
   its first sector; the last is -1). It is null when there is none (always for cdrdao and the data

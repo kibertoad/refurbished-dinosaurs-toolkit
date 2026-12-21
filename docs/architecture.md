@@ -110,7 +110,9 @@ Makes personal archival copies of discs a player owns
   DPM for protections that check where sectors lie
   ([ADR 0051](decisions/0051-dpm-measurement.md)), and where the Q subchannel gives other
   sectors' addresses, for protections that time a drive's hunting there
-  ([ADR 0054](decisions/0054-q-seek-timing.md)).
+  ([ADR 0054](decisions/0054-q-seek-timing.md)). Has redumper reread sectors whose subchannel Q
+  failed, and merges the subchannel of several dumps of one disc
+  ([ADR 0055](decisions/0055-subchannel-from-several-dumps.md)).
 - Reads and writes split and one-file BIN/CUE, CloneCD, Alcohol 120% MDS/MDF and Nero NRG
   ([ADR 0047](decisions/0047-alcohol-and-nero-images.md)). Reads and writes CHD through chdman.
   Writes ISO with FLAC, WAV or Ogg audio tracks (through ffmpeg for the compressed ones), ISO, the

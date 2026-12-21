@@ -807,7 +807,7 @@ def derive(
         for entry in outputs:
             if entry["format"] not in SUBCHANNEL_HOLDERS:
                 entry["notes"].append(
-                    f"The source has the subchannel read from the disc ({disc.subchannel_file.path.name}), which this "
+                    f"The source has the subchannel read from the disc ({disc.subchannel_file.name}), which this "
                     f"format has no place for. {holders}"
                 )
     if disc.first_track_pregap is not None:
@@ -1168,6 +1168,8 @@ def archive(
     dpm_settings: dpmmeasure.Settings | None = None,
     qseek_mode: str = "auto",
     qseek_repeats: int = qseek.DEFAULT_REPEATS,
+    subchannel_retries: int = 0,
+    subchannel_from: Sequence[Path] = (),
 ) -> dict[str, object]:
     """Copy a disc from ``drive``, or take the ``image`` already made, and write ``formats``.
 
@@ -1208,11 +1210,25 @@ def archive(
     none. A drive's dump takes it only from redumper, which writes it, and only when this run
     wrote it: redumper writes none when the drive reads nothing before sector 0, so a file it left
     unchanged is an earlier dump's.
+
+    ``subchannel_retries``, for a drive copied with redumper, has redumper read again, up to that
+    many times, the sectors whose subchannel Q failed its CRC (see
+    ``backends.refine_subchannel``); 0 does not. ``source.subchannelRefine`` records it, and is
+    null otherwise.
+
+    ``subchannel_from`` gives the cue sheets of other dumps of the image's disc: the copies then
+    carry one subchannel merged from the image's and theirs (see :func:`merge_subchannel`), and
+    ``source.subchannel`` records it with ``status`` ``merged``. It is for an ``image`` only.
     """
     from . import backends
 
     if (drive is None) == (image is None):
         raise DiscError("give either a drive or an image")
+    if subchannel_from and image is None:
+        raise DiscError("a subchannel is merged from dumps made before; convert the dump with the others given")
+    if subchannel_retries and drive is None:
+        raise DiscError("the subchannel is read again while the disc is copied, so it needs a drive")
+    backends.check_subchannel_retries(subchannel_retries)
     if dpm not in DPM_MODES:
         raise DiscError(f"--dpm is one of {', '.join(DPM_MODES)}, not {dpm!r}")
     settings = dpm_settings or dpmmeasure.Settings()
@@ -1246,6 +1262,8 @@ def archive(
                 "leave out the reference format to copy with another backend"
             ) from None
         name = check_name(name or "disc")
+        if subchannel_retries and chosen.id != "redumper":
+            raise DiscError(f"only redumper reads the subchannel again, and the disc would be copied with {chosen.title}")
         # redumper writes the first track's pregap file only when the drive reads data before
         # sector 0, so a rerun into the folders of an earlier dump (redumper's --overwrite) leaves
         # that dump's file in place when it writes none. What is there now tells such a file apart.
@@ -1284,6 +1302,12 @@ def archive(
             log(
                 "cdrdao does not correct the drive's read offset: the audio is uncorrected, and its hashes differ from a "
                 "corrected dump's by the drive's offset. Give --read-offset with the drive's offset to correct it."
+            )
+        refine = None
+        if subchannel_retries:
+            # After the log was read above: the refine and split runs append to it.
+            refine = backends.refine_subchannel(
+                drive, dump.parent, name, log, list(backend_args), subchannel_retries, ripped.data_errors
             )
         # A measurement left by an earlier copy into these folders is not this disc's, and a cue
         # sheet opened below, or converted later, would take it.
@@ -1330,6 +1354,7 @@ def archive(
             "discAnalysis": analysis,
             "dpm": None,
             "subchannel": None,
+            "subchannelRefine": refine,
             "firstTrackPregap": None,
             "qSeek": None,
         }
@@ -1350,12 +1375,18 @@ def archive(
             "discAnalysis": None,
             "dpm": None,
             "subchannel": None,
+            "subchannelRefine": None,
             "firstTrackPregap": None,
             "qSeek": None,
         }
-    with open_source(
-        dump, output, log, subchannel_suffixes=subchannel_suffixes, pregap_file=pregap_file, pregap_ignore=pregap_ignore
-    ) as disc:
+    with (
+        open_source(
+            dump, output, log, subchannel_suffixes=subchannel_suffixes, pregap_file=pregap_file, pregap_ignore=pregap_ignore
+        ) as disc,
+        tempfile.TemporaryDirectory(prefix="subchannel-") as merging,
+    ):
+        if subchannel_from:
+            merge_subchannel(disc, dump, subchannel_from, Path(merging), log)
         source["subchannel"] = disc.subchannel_report
         _log_subchannel(disc, log)
         if disc.first_track_pregap is not None:
@@ -1404,13 +1435,117 @@ def archive(
         return derive(disc, output, name, wanted, profile, log, source, unread, loaded)
 
 
+def _dump_identity(disc: Disc) -> tuple[list[object], str]:
+    """What two dumps of one disc share: the catalog number and each track's number, session,
+    mode, flags, start, pregap, length and whether its pregap is stored, and the SHA-256 of every
+    track's raw sectors in order, the stored pregaps included (what a ``bincue-split`` copy holds)."""
+    layout: list[object] = [disc.catalog]
+    digest = hashlib.sha256()
+    for track in disc.tracks:
+        layout.append((track.number, track.session, track.mode, track.flags, track.start, track.pregap, track.length, track.pregap_writable))
+        for chunk in track.iter_raw(-track.pregap if track.pregap_writable else 0, track.length):
+            digest.update(chunk)
+    return layout, digest.hexdigest()
+
+
+def merge_subchannel(disc: Disc, sheet: Path, others: Sequence[Path], work: Path, log: Log) -> None:
+    """Give ``disc``, read from the cue sheet ``sheet``, one subchannel merged from the subchannel
+    file beside ``sheet`` and those beside the cue sheets ``others``, dumps of the same disc.
+
+    The merge (see ``subchannel.merge``) is written under ``work``, and ``disc.subchannel_file``
+    and ``disc.subchannel_report`` then name it. No dump's file is changed. The dumps must hold the
+    same disc read alike: the same catalog number and tracks, and the same bytes in every track's
+    sectors (see :func:`_dump_identity`). Q frames place a dump's sectors, but the subchannel of
+    another disc whose tracks cover the same sectors passes that check, while one of another
+    disc, or of a misread of this one, fails this one. Equal sectors cannot tell two pressings with
+    the same data apart; their Q frames can differ where a protection mastered them, and a merge
+    refuses such frames when both have a good CRC.
+
+    The report keeps the base file's ``file``, ``layout``, ``firstSector`` and ``sectors``, has
+    ``status`` ``merged``, ``tracks`` counting the merged Qs, and ``merge``: ``dataSha256`` (the
+    tracks' SHA-256 the dumps share), ``dumps`` (each dump's ``cueSheet`` as given, its subchannel
+    ``file`` and ``layout``, ``taken``, the sectors from 0 to the last lead-out whose entry came
+    from it, and its own ``tracks``), ``unconfirmed`` and ``failingAlike`` (see ``subchannel.Merged``).
+
+    :raises SubchannelMergeRefused: a dump is not a cue sheet, is given twice, has no accepted
+        subchannel file beside it, or holds another disc or other sectors, or the merge found Q
+        frames that conflict.
+    """
+    refuse = subchannel.SubchannelMergeRefused
+    if sheet.suffix.lower() != ".cue":
+        raise refuse(f"a subchannel is merged from dumps' cue sheets, and {sheet.name} is not one")
+    if disc.subchannel_file is None or disc.subchannel_report is None:
+        why = f": {disc.subchannel_report['reason']}" if disc.subchannel_report else ""
+        raise refuse(f"no subchannel file read from the disc was taken beside {sheet.name}{why}")
+    base = disc.subchannel_report
+    layout, digest = _dump_identity(disc)
+    files, sheets, seen = [disc.subchannel_file], [sheet], {sheet.resolve()}
+    for other in others:
+        if other.suffix.lower() != ".cue":
+            raise refuse(f"a subchannel is merged from dumps' cue sheets, and {other} is not one")
+        if other.resolve() in seen:
+            raise refuse(f"{other} is given twice: merge the subchannel of different dumps")
+        seen.add(other.resolve())
+        with open_source(other, work, log, pregap_file=False) as copy:
+            found = copy.subchannel_file
+            if found is None:
+                why = f": {copy.subchannel_report['reason']}" if copy.subchannel_report else ""
+                raise refuse(f"no subchannel file read from the disc was taken beside {other}{why}")
+            other_layout, other_digest = _dump_identity(copy)
+        if other_layout != layout:
+            raise refuse(f"the tracks of {other} are not those of {sheet.name}, so it is a dump of another disc")
+        if other_digest != digest:
+            raise refuse(
+                f"the sectors of {other} differ from those of {sheet.name} (track SHA-256 {other_digest}, not {digest}), "
+                "so it is a dump of another disc or a read with other data"
+            )
+        files.append(found)
+        sheets.append(other)
+    log(f"subchannel: merging the subchannel of {len(files)} dumps of the disc, whose tracks' sectors are equal")
+    merged = subchannel.merge(files, disc, work / f"{sheet.stem}.merged{subchannel.SUB_SUFFIX}")
+    disc.subchannel_file = merged.file
+    dumps = [
+        {
+            "cueSheet": path.as_posix(),
+            "file": file.path.name,
+            "layout": file.layout,
+            "taken": taken,
+            "tracks": [t.as_json() for t in file.tracks],
+        }
+        for path, file, taken in zip(sheets, files, merged.taken, strict=True)
+    ]
+    disc.subchannel_report = {
+        **{key: base[key] for key in ("file", "layout", "firstSector", "sectors")},
+        "status": "merged",
+        "tracks": [t.as_json() for t in merged.file.tracks],
+        "merge": {"dataSha256": digest, "dumps": dumps, "unconfirmed": merged.unconfirmed, "failingAlike": merged.failing_alike},
+        **({"otherRefused": base["otherRefused"]} if "otherRefused" in base else {}),
+    }
+    before = ", ".join(str(sum(t.crc_failing for t in f.tracks)) for f in files)
+    after = sum(t.crc_failing for t in merged.file.tracks)
+    log(
+        f"subchannel: the Q frames failing their CRC in the tracks were {before} in the dumps, and {after} once merged; "
+        f"{sum(merged.taken[1:])} sectors came from the other dumps."
+    )
+    if merged.failing_alike:
+        log(
+            f"subchannel: {merged.failing_alike} of them fail with the same bytes in every dump, as a mark pressed on the "
+            "disc does; a misread rarely gives the same bytes twice."
+        )
+    if merged.unconfirmed:
+        log(
+            f"subchannel: {merged.unconfirmed} of them have a good Q in one other dump that gives no address of its own "
+            "sector, which no second dump confirms, so it was not taken."
+        )
+
+
 def _log_subchannel(disc: Disc, log: Log) -> None:
     """Say which subchannel file the copies carry, and which tracks have Qs that give another
     sector's address."""
     found = disc.subchannel_file
     if found is None:
         return
-    log(f"subchannel: {found.path.name} holds the subchannel read from the disc; a bincue-split or ccd copy carries it.")
+    log(f"subchannel: {found.name} holds the subchannel read from the disc; a bincue-split or ccd copy carries it.")
     for track in found.tracks:
         if track.elsewhere:
             log(
@@ -1705,7 +1840,7 @@ def _qseek_zones(disc: Disc) -> tuple[list[qseek.Zone], list[int], str]:
     zones, misplaced = qseek.scan(disc.subchannel_file, disc)
     data = sum(1 for z in zones if z.data)
     return zones, misplaced, (
-        f"{disc.subchannel_file.path.name} has {len(zones)} zones ({data} in data tracks) where Q frames give other "
+        f"{disc.subchannel_file.name} has {len(zones)} zones ({data} in data tracks) where Q frames give other "
         "sectors' addresses"
     )
 

@@ -256,6 +256,71 @@ def _recover(
     }
 
 
+SUBCHANNEL_RETRIES_MAX = 50
+"""The most times ``rip --refine-subchannel`` has redumper read a sector again."""
+
+# redumper's refine ends with "correction statistics:" and the Q frames it corrected.
+_Q_CORRECTED = re.compile(
+    r"^correction statistics:\s*\n\s*SCSI: \d+ samples\s*\n\s*C2: \d+ samples\s*\n\s*Q: (\d+) sectors\s*$", re.MULTILINE
+)
+
+
+def check_subchannel_retries(retries: int) -> None:
+    """Refuse a count of subchannel rereads outside 0 to ``SUBCHANNEL_RETRIES_MAX``."""
+    if not 0 <= retries <= SUBCHANNEL_RETRIES_MAX:
+        raise DiscError(f"--refine-subchannel is 1 to {SUBCHANNEL_RETRIES_MAX} rereads, not {retries}")
+
+
+def refine_subchannel(
+    drive: str, directory: Path, name: str, log: Log, extra: Sequence[str], retries: int, data_errors: dict[str, object] | None
+) -> dict[str, object]:
+    """Have redumper read again the sectors of its dump in ``directory`` whose subchannel Q fails its CRC.
+
+    redumper's ``refine`` with ``--refine-subchannel`` reads every sector whose data is incomplete
+    or whose stored Q fails its CRC, up to ``retries`` more times, and replaces the stored entry
+    with the first one read whose Q passes (its ``sector_subcode_update``). It checks the CRC only,
+    not the address the Q gives. It also keeps any better data it reads; it has no mode that reads
+    the subchannel alone. So it runs only when no data error is left (``data_errors``, the
+    dump's ``dataErrors`` record): with some left it would read their sectors again as well,
+    which ``_recover`` decides on. It reads at ``dataerrors.REFINE_SPEED`` and, as there, with the
+    sector order given explicitly. Then ``redumper split --overwrite`` writes the cue sheet and
+    track files again, since split reads the Q frames to place the tracks' indexes. The track
+    files come from the unchanged ``.scram``. ``extra`` goes to both runs and takes precedence.
+
+    Returns the manifest's ``source.subchannelRefine``: ``retries``, ``status`` (``refined``, or
+    ``skipped`` with ``reason``) and ``corrected``, the Q frames redumper's statistics say it
+    corrected (null when it did not run or its log does not say).
+    """
+    left = data_errors.get("sectors") if data_errors else 0
+    if left:
+        reason = f"{left} sectors still have data errors, and redumper's refine would read them again too"
+        log(f"subchannel: not read again: {reason}.")
+        return {"retries": retries, "status": "skipped", "reason": reason, "corrected": None}
+    program = tools.require_tool("redumper")
+    image = [f"--image-path={directory.absolute()}", f"--image-name={name}"]
+    redumper_log = directory / f"{name}.log"
+    earlier = _read_text(redumper_log)
+    order = redumper_drive(earlier, extra)
+    explicit = (
+        [f"--drive-sector-order={order['sectorOrder']}"] if order is not None and order["sectorOrderSource"] == "auto-detected" else []
+    )
+    pace = [] if _flag_given(extra, "--speed") else [f"--speed={dataerrors.REFINE_SPEED}"]
+    log(f"subchannel: reading the sectors whose Q failed its CRC again, up to {retries} times each.")
+    tools.run(
+        [program, "refine", f"--drive={drive}", *image, *explicit, "--refine-subchannel", f"--retries={retries}", *pace, *extra],
+        log,
+        cwd=directory,
+    )
+    text = _read_text(redumper_log)
+    added = text[len(earlier) :] if text.startswith(earlier) else text
+    found = _Q_CORRECTED.findall(added)
+    corrected = int(found[-1]) if found else None
+    if corrected is not None:
+        log(f"subchannel: redumper corrected the Q of {corrected} sectors.")
+    tools.run([program, "split", *image, "--overwrite", *extra], log, cwd=directory)
+    return {"retries": retries, "status": "refined", "corrected": corrected}
+
+
 def _log_outcome(log: Log, result: str, facts: dataerrors.Facts, protection: dict[str, object] | None = None) -> None:
     if result == "cleared":
         log("Reading them again cleared every bad sector.")

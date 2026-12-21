@@ -174,10 +174,30 @@ def _parser() -> argparse.ArgumentParser:
         "Windows only",
     )
     repeats_option(rip, "--qseek-repeats")
+    rip.add_argument(
+        "--refine-subchannel",
+        dest="subchannel_retries",
+        type=int,
+        default=0,
+        metavar="N",
+        help="once the disc is copied, have redumper read the sectors whose subchannel Q failed its CRC again, up to N "
+        f"times each (1 to {backends.SUBCHANNEL_RETRIES_MAX}), and write the cue sheet again from what it read. redumper "
+        "only; skipped while data errors remain",
+    )
     common(rip)
 
     convert = commands.add_parser("convert", help="write the chosen formats from a copy you already have")
     convert.add_argument("--input", required=True, type=Path, help="a .cue, .iso, .ccd, .chd, .mds or .nrg file")
+    convert.add_argument(
+        "--subchannel-from",
+        action="append",
+        type=Path,
+        default=[],
+        metavar="CUE",
+        help="the cue sheet of another dump of the same disc, with the subchannel read from the disc beside it; repeat "
+        "for several. The copies carry one subchannel merged from --input's and theirs: where --input's Q fails its "
+        "CRC, a sector takes another dump's entry. Refused unless every dump holds the same tracks and sectors",
+    )
     common(convert)
 
     check = commands.add_parser(
@@ -259,7 +279,8 @@ def _qseek(arguments: argparse.Namespace) -> int:
 
 
 def _dpm_options(arguments: argparse.Namespace) -> dict[str, object]:
-    """The arguments of ``archive`` for the reads a rip times (DPM and Q timing); none for convert."""
+    """The arguments of ``archive`` for the reads a rip makes after the dump (DPM, Q timing and subchannel
+    rereads); none for convert."""
     if arguments.command != "rip":
         return {}
     return {
@@ -267,6 +288,7 @@ def _dpm_options(arguments: argparse.Namespace) -> dict[str, object]:
         "dpm_settings": _settings(arguments),
         "qseek_mode": arguments.qseek,
         "qseek_repeats": arguments.qseek_repeats,
+        "subchannel_retries": arguments.subchannel_retries,
     }
 
 
@@ -317,7 +339,20 @@ def _report(manifest: dict) -> int:  # type: ignore[type-arg]
             print(f"profile: {check['check']} expected {check['expected']!r}, found {check['found']!r}")
     _report_redump(manifest["redump"])
     _report_data_errors(manifest["source"].get("dataErrors"))
+    _report_subchannel(manifest["source"].get("subchannel"))
     return EXIT_OK if manifest_ok(manifest) else EXIT_MISMATCH
+
+
+def _report_subchannel(record: dict | None) -> None:  # type: ignore[type-arg]
+    if record is None or record["status"] != "merged":
+        return
+    merge = record["merge"]
+    failing = [sum(t["crcFailing"] for t in dump["tracks"]) for dump in merge["dumps"]]
+    after = sum(t["crcFailing"] for t in record["tracks"])
+    print(
+        f"subchannel: merged from {len(failing)} dumps, Q failing its CRC in {after} sectors "
+        f"(each dump alone: {', '.join(str(n) for n in failing)})"
+    )
 
 
 def _report_data_errors(record: dict | None) -> None:  # type: ignore[type-arg]
@@ -457,6 +492,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             allow_download=not getattr(arguments, "no_download", False),
             read_offset=getattr(arguments, "read_offset", None),
             dat=arguments.dat,
+            subchannel_from=getattr(arguments, "subchannel_from", ()),
             **_dpm_options(arguments),
         )
         return _report(manifest)
