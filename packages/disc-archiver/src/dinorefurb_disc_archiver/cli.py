@@ -9,7 +9,7 @@ import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
-from . import backends, drives, qseek, redump, redumper, tools
+from . import backends, backfill, drives, qseek, redump, redumper, tools
 from .disc import DiscError
 from .dpmmeasure import Settings
 from .formats import FORMAT_IDS, FORMATS
@@ -43,8 +43,8 @@ exit codes: {EXIT_OK} done and verified; {EXIT_FAILED} failed; {EXIT_USAGE} usag
 accepted; {EXIT_MISMATCH} a profile check failed, a written format differs from its source, a
 checked copy is not identified as its manifest's disc, --dat found the copy mismatched with
 the DAT's game, a rip's data errors remain in a file, in too many sectors to read again, or
-where the file system could not say, or dpm or qseek found another disc in the drive than the
-dump's.
+where the file system could not say, dpm or qseek found another disc in the drive than the
+dump's, or backfill-pregap found a rip it has to add the first track's pregap file to or refuses.
 
 Copies are for your own archive and your own restoration runtime only. Never share them.
 Run "disc-archiver notice" to read the full notice."""
@@ -229,7 +229,59 @@ def _parser() -> argparse.ArgumentParser:
         "for several",
     )
     repeats_option(timing, "--repeats")
+
+    fill = commands.add_parser(
+        "backfill-pregap",
+        help="find rips whose bincue-split copy lacks redumper's first-track pregap file, and add it in place",
+        description="Report each rip whose archival/ holds the first track's pregap file that redumper's split wrote "
+        "(<name> (Track 0).bin) while its bincue-split copy or rip-manifest.json lacks it, as rips by archivers before "
+        "4.16.0 do, and each whose copy holds such a file the manifest does not record or that differs from archival's. "
+        "With --add, copy the file into bincue-split and record it in the manifest as a rip by this version does, "
+        "changing nothing else in the manifest. Reads only, without --add.",
+    )
+    fill.add_argument(
+        "--input", required=True, type=Path, help="a rip folder (holding rip-manifest.json), or a folder of rip folders"
+    )
+    fill.add_argument("--add", action="store_true", help="copy the file into each rip that lacks it and record it in the manifest")
+    fill.add_argument("--dry-run", action="store_true", help="with --add: check everything and say what would change, writing nothing")
+    fill.add_argument(
+        "--accept-personal-use",
+        action="store_true",
+        help="confirm you own the discs and will never share the copies (required by --add)",
+    )
     return parser
+
+
+def _backfill(arguments: argparse.Namespace) -> int:
+    if arguments.dry_run and not arguments.add:
+        print("error: --dry-run goes with --add; without --add the command only reads", file=sys.stderr)
+        return EXIT_USAGE
+    if arguments.add and not arguments.dry_run and not _require_acceptance(arguments):
+        return EXIT_USAGE
+    single = (arguments.input / backfill.MANIFEST_NAME).is_file()
+    findings = backfill.survey(arguments.input)
+    # A folder of rips may hold some without a bincue-split copy; one rip given alone must have one.
+    settled = ("complete", "none") if single else ("complete", "none", "notReference")
+    entries: list[dict[str, object]] = []
+    unsettled = False
+    for finding in findings:
+        if not arguments.add or finding.status not in backfill.ADDABLE:
+            entries.append({**finding.as_json(), "result": "unchanged"})
+            if finding.status not in settled:
+                unsettled = True
+            continue
+        try:
+            added = backfill.add(finding.folder, _log, dry_run=arguments.dry_run)
+        except DiscError as error:
+            _log(f"error: {error}")
+            entries.append({**finding.as_json(), "result": "refused", "refusal": str(error)})
+            unsettled = True
+            continue
+        entries.append({**added.as_json(), "result": "wouldAdd" if arguments.dry_run else "added"})
+    for line in backfill.findings_report([f for f in findings if not arguments.add or f.status not in backfill.ADDABLE]):
+        _log(line)
+    print(json.dumps({"rips": entries}, indent=2))
+    return EXIT_MISMATCH if unsettled else EXIT_OK
 
 
 def _settings(arguments: argparse.Namespace) -> Settings:
@@ -388,6 +440,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _dpm(arguments)
         if arguments.command == "qseek":
             return _qseek(arguments)
+        if arguments.command == "backfill-pregap":
+            return _backfill(arguments)
         if arguments.command == "install-redumper":
             found = tools.find_tool("redumper")
             if found and not arguments.force:

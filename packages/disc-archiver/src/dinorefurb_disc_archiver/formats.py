@@ -326,12 +326,7 @@ def write_bincue_split(disc: Disc, directory: Path, name: str) -> Output:
         shutil.copyfile(source.path, copy)
         written.append(copy)
         lead = {"file": copy, "sectors": source.sectors, "first": -source.sectors, "origin": source.path.name}
-        notes.append(
-            f"{copy.name} holds the first track's pregap before sector 0 as the drive read it ({source.path.name}): "
-            f"{source.sectors} raw sectors, LBA {-source.sectors} to -1. A cue sheet has no place for them, and some "
-            "protections check sectors mastered there. A reader that takes such a file beside a cue sheet, such as "
-            "rust-dos, finds it under the sheet's name. It is no Redump track: a DAT does not list it."
-        )
+        notes.append(pregap.copy_note(copy.name, source.path.name, source.sectors))
     if disc.dpm is not None:
         if len(disc.sessions) == 1:
             written.append(mds.write_descriptor(disc, directory / f"{name}.mds", placements))

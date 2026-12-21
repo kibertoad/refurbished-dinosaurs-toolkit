@@ -106,3 +106,28 @@ def file_name(name: str, tracks: int) -> str:
     """The name the ``bincue-split`` copy gives the file: ``name (Track 0).bin``, two digits from
     ten tracks on, as the copy numbers its track files (see ``formats.track_file_name``)."""
     return f"{name} (Track {0:0{2 if tracks >= 10 else 1}d}).bin"
+
+
+def copy_note(copy: str, origin: str, sectors: int) -> str:
+    """The note of the ``bincue-split`` copy whose file ``copy`` holds ``sectors`` sectors taken
+    from the source's ``origin``."""
+    return (
+        f"{copy} holds the first track's pregap before sector 0 as the drive read it ({origin}): "
+        f"{sectors} raw sectors, LBA {-sectors} to -1. A cue sheet has no place for them, and some "
+        "protections check sectors mastered there. A reader that takes such a file beside a cue sheet, such as "
+        "rust-dos, finds it under the sheet's name. It is no Redump track: a DAT does not list it."
+    )
+
+
+def other_format_note(origin: str, sectors: int, holder: str) -> str:
+    """The note of a copy in a format with no place for the file, where ``holder`` says which copy
+    holds it."""
+    return (
+        f"The source has the first track's pregap before sector 0 ({origin}, {sectors} sectors), which this format "
+        f"has no place for. {holder}"
+    )
+
+
+def compared_item(copy: str) -> str:
+    """What the ``bincue-split`` copy's verification lists as compared for its file ``copy``."""
+    return f"the first track's pregap before sector 0, in {copy}"

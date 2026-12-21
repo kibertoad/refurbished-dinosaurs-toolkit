@@ -636,7 +636,7 @@ def _verify_pregap(output: Output, disc: Disc, result: Verification) -> None:
         return
     written = output.pregap["file"]
     assert isinstance(written, Path)
-    result.compared.append(f"the first track's pregap before sector 0, in {written.name}")
+    result.compared.append(pregap.compared_item(written.name))
     if not written.is_file():
         result.differences.append(f"{written.name} is missing")
     elif pregap.PregapFile(written, written.stat().st_size).sha256() != source.sha256():
@@ -820,8 +820,7 @@ def derive(
         for entry in outputs:
             if entry["format"] != "bincue-split":
                 entry["notes"].append(
-                    f"The source has the first track's pregap before sector 0 ({disc.first_track_pregap.path.name}, "
-                    f"{disc.first_track_pregap.sectors} sectors), which this format has no place for. {holder}"
+                    pregap.other_format_note(disc.first_track_pregap.path.name, disc.first_track_pregap.sectors, holder)
                 )
     redump_report = None
     if dat is not None:
