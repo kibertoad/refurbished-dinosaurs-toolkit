@@ -441,7 +441,8 @@ def _add_fields(manifest: dict, origin: str, copy: str, sectors: int, hashes: di
             output["notes"].append(pregap.other_format_note(origin, sectors, f"{copy} holds it."))
             added.append(f"outputs[{output.get('format')}].notes")
     record = {"file": origin, "size": hashes["size"], "sectors": sectors, "first": -sectors}
-    manifest["source"] = _insert(manifest["source"], "firstTrackPregap", record, ("dpm", "subchannel"))
+    # A rip writes source's keys in this order; firstTrackPregap follows the last of them the manifest holds.
+    manifest["source"] = _insert(manifest["source"], "firstTrackPregap", record, ("dpm", "subchannel", "subchannelRefine"))
     added.append("source.firstTrackPregap")
     if isinstance(manifest.get("redump"), dict):
         manifest["redump"]["firstTrackPregap"] = {"path": copy, "size": hashes["size"], "sectors": sectors}
