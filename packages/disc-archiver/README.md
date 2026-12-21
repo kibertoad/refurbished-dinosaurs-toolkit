@@ -124,8 +124,9 @@ copy that holds it still gets `matched`, and reports it in `redump.firstTrackPre
 `convert` and `check` take the file beside a cue sheet, named as the sheet: `<name> (Track 0).bin`,
 then `<name> (Track 00).bin`. A file the sheet names as one of its tracks is not this file, and a
 file that is empty or not whole 2,352-byte sectors is logged and not taken. So `convert` of
-`archival/<name>.cue` from a rip made before the archiver kept the file writes it into
-`bincue-split` now, without the disc. If `archival` lacks it, `redumper split`, which reads the `.scram`,
+`archival/<name>.cue` from a rip made before the archiver kept the file writes it into a new
+`bincue-split`, without the disc; to add it to the rip's own folder, use `backfill-pregap` (see
+[Adding it to an older rip](#adding-it-to-an-older-rip)). If `archival` lacks it, `redumper split`, which reads the `.scram`,
 can write it there when run again with the same image name. `check` prints
 what it took as `firstTrackPregap`, and with `--manifest` compares it with the file the manifest's
 `bincue-split` copy records (see [Checking a copy against a manifest](#checking-a-copy-against-a-manifest)).
@@ -135,6 +136,65 @@ or one beside redumper's that the run left unchanged (a rerun into the folders o
 with redumper's `--overwrite`), is an earlier dump's, maybe of another disc. The rip logs it,
 does not read it and leaves it in place. Move it away: a later `convert` or `check` of the dump's
 cue sheet could take it. The data track copy writes an ISO, which takes no such file.
+
+#### Adding it to an older rip
+
+Archivers before 4.16.0 wrote `bincue-split` from the cue sheet alone, so a rip they made has
+redumper's file in `archival/` and not in `bincue-split/` or the manifest. `convert` into the rip's
+folder would add it, but it writes `rip-manifest.json` as an image's and drops what the rip
+recorded about the drive (`source.drive`, `dataErrors`, `discAnalysis`, `dpm` and the rest).
+`backfill-pregap` adds the file in place:
+
+```sh
+disc-archiver backfill-pregap --input "D:\Discs"                      # report only
+disc-archiver backfill-pregap --input "D:\Discs\My Game" --add --dry-run
+disc-archiver backfill-pregap --input "D:\Discs" --add --accept-personal-use
+```
+
+`--input` is a rip folder (one holding `rip-manifest.json`) or a folder whose folders are rips;
+folders without a manifest are skipped. Without `--add` it only reads. It prints JSON with a
+`rips` list and logs each rip that needs something. Each entry has the `folder`, the `status`,
+the `reason` for `problem` and `notReference`, the `source` file in `archival/` and the `copy` in
+`bincue-split/` (relative to the folder), and `noticesMissing`, the personal-use notices missing
+from the folder or `bincue-split/`. The `status` is one of:
+
+| Status | Meaning |
+|---|---|
+| `complete` | `bincue-split/` holds the file, the manifest records it with the copy's size and SHA-256, and it equals archival's file when archival has one. |
+| `none` | Neither `archival/` nor `bincue-split/` has the file, and the manifest records none. |
+| `missing` | `archival/` holds redumper's file, and `bincue-split/` and the manifest lack it. |
+| `notInManifest` | `bincue-split/` holds a file equal to archival's, and the manifest does not record it. |
+| `problem` | Something `--add` refuses, as `reason` says: the copy differs from archival's or from the file the manifest records, the manifest records a file `bincue-split/` lacks, the copy has the wrong name for its track count, archival's file is not whole 2,352-byte sectors, or archival's file is not known to be redumper's from the rip's dump. |
+| `notReference` | The manifest lists no `bincue-split` copy, or its cue sheet is not in `bincue-split/`. |
+
+Archival's file counts as redumper's when the manifest records a redumper dump from a drive and
+the last run in redumper's log (`archival/<name>.log`) that split the dump logged `lead-in
+contains non-zero data (session: 1, sectors: N/M)` with N or M equal to the file's sectors: a
+later split that found nothing before sector 0 would have left an earlier split's file in place.
+Without the log, the `discAnalysis.warnings` the manifest took from it are read instead. A rip
+whose manifest records `source.firstTrackPregap` as null was made by an archiver that looked for
+the file and did not take it, and is a `problem`.
+
+`--add` acts on each `missing` and `notInManifest` rip, and needs `--accept-personal-use`. It
+copies the file into `bincue-split/` under the copy's name, compares the copy with archival's by
+every hash, and adds what a rip by this version writes: the copy's `files` entry, its
+`firstTrackPregap` (just before `verification`), its note and `verification.compared` item, the
+note of every other copy, `source.firstTrackPregap` (after `dpm` or `subchannel`) and, when
+the manifest has a Redump comparison, `redump.firstTrackPregap`. It appends a record of the change
+to `inPlaceUpdates` (see [The output folder](#the-output-folder)) and writes the personal-use notice
+where it is missing. Before the manifest is replaced, the file beside the copy's cue sheet is
+compared with the new manifest as `check --manifest` compares it, and it must be `matched`.
+Every other byte of `rip-manifest.json` stays as it was: its line endings (CRLF from Windows, LF
+elsewhere), key order, indent and whether it escapes characters outside ASCII. A manifest that
+`json.dumps` with an indent of 2 would not give back byte for byte, such as one edited by hand
+into another layout, is refused, as is any rip whose status is not `missing` or
+`notInManifest`. `--dry-run` checks the same, says what would change (the entry's `fields`) and
+writes nothing.
+
+Each entry `--add` handles gets a `result`: `added`, `wouldAdd` (`--dry-run`) or `refused`
+(with `refusal`); every other entry is `unchanged`. Exit codes: `0` every rip is `complete` or
+`none` afterwards (or, in a folder of rips, `notReference`; without `--add`, before), `1` the
+input holds no rip, `2` usage error or notice not accepted, `3` otherwise.
 
 ### Drives redumper does not list
 
@@ -438,6 +498,7 @@ disc-archiver qseek --drive E: --input "D:\Discs\My Game\archival\My Game.cue" #
 disc-archiver check --input "My Game.cue" --profile disc-profile.json
 disc-archiver check --input "Other copy.cue" --manifest "D:\Discs\My Game\rip-manifest.json"
 disc-archiver check --input "My Game.cue" --dat redump-pc.zip     # against a Redump DAT
+disc-archiver backfill-pregap --input "D:\Discs"          # older rips lacking the first track's pregap file
 disc-archiver formats                                    # every format, most complete first
 disc-archiver notice                                     # the personal-use notice
 ```
@@ -459,7 +520,7 @@ checks and, given `--manifest`, the comparison described in
 [Checking a copy against a manifest](#checking-a-copy-against-a-manifest). Progress goes to
 standard error and the summary to standard output.
 
-Exit codes: `0` done and verified, `1` failed, `2` usage error or notice not accepted, `3` a profile check failed, a written format differs from its source, a copy given to `check` is not identified as its manifest's disc, the Redump comparison is `mismatched`, a rip's data errors are `insideFiles`, `tooMany` or `unlocated` (see [Data errors](#data-errors)), or `dpm` or `qseek` found another disc in the drive than the dump's.
+Exit codes: `0` done and verified, `1` failed, `2` usage error or notice not accepted, `3` a profile check failed, a written format differs from its source, a copy given to `check` is not identified as its manifest's disc, the Redump comparison is `mismatched`, a rip's data errors are `insideFiles`, `tooMany` or `unlocated` (see [Data errors](#data-errors)), `dpm` or `qseek` found another disc in the drive than the dump's, or `backfill-pregap` found a rip it has to add the first track's pregap file to or refuses.
 
 ### Comparing with a Redump DAT
 
@@ -744,6 +805,11 @@ My Game/
   (`cueSheetChanges`), what differed (`differences`), and for
   `notListed` and `mismatched` the games nearest by track size (`candidates`, see
   [When the DAT does not list the disc](#when-the-dat-does-not-list-the-disc)).
+- `inPlaceUpdates`, only once something changed the rip after it was written: a list of records,
+  one for each change, oldest first. `backfill-pregap --add` (see
+  [Adding it to an older rip](#adding-it-to-an-older-rip)) appends one with the `tool` (name and
+  version), the `date`, the `change` (`firstTrackPregap`), a `detail` sentence, the `source` file
+  in `archival/` with its size and hashes, the `copy` and the `fields` it added.
 
 The formats the archiver writes are compared with the source sample for sample: each is written
 from the same samples, and none of them moves the audio.
