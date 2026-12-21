@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import binascii
 import hashlib
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -114,7 +114,8 @@ class SubchannelFile:
     """A subchannel file of the disc, checked against its tracks.
 
     ``first`` is the disc LBA of the file's first entry and ``entries`` its count. ``tracks``
-    gives what each track's Q holds.
+    gives what each track's Q holds. ``label`` names it in notes and logs in place of its file
+    name, for a file the archiver made (see :func:`merge`).
     """
 
     path: Path
@@ -122,6 +123,12 @@ class SubchannelFile:
     first: int
     entries: int
     tracks: tuple[TrackQ, ...]
+    label: str | None = None
+
+    @property
+    def name(self) -> str:
+        """What notes and logs call the file: its ``label``, or its file name."""
+        return self.label or self.path.name
 
     def iter_deinterleaved(self, first: int, stop: int) -> Iterator[bytes]:
         """Yield the deinterleaved entries of disc sectors ``first`` to ``stop`` in chunks."""
@@ -218,6 +225,35 @@ def q_address(q: bytes) -> int | None | bool:
     return (minutes * 60 + seconds) * FRAMES_PER_SECOND + frames - MSF_OFFSET
 
 
+def _owners(disc: Disc) -> list[tuple[int, int, int]]:
+    """Each track's ``(start, end, number)``, in disc order."""
+    return [(t.start, t.end, t.number) for t in disc.tracks]
+
+
+def _count_tracks(file: SubchannelFile, disc: Disc) -> tuple[TrackQ, ...]:
+    """What the Q channel of each track's sectors in ``file`` holds (see :class:`TrackQ`)."""
+    counts = {t.number: [0, 0, 0, 0] for t in disc.tracks}
+    owners = _owners(disc)
+    owner = 0
+    lba = 0
+    for chunk in file.iter_deinterleaved(0, disc.total_sectors):
+        view = memoryview(chunk)
+        for at in range(CHANNEL_BYTES, len(chunk), ENTRY_BYTES):
+            while owner < len(owners) and lba >= owners[owner][1]:
+                owner += 1
+            if owner < len(owners) and lba >= owners[owner][0]:
+                tally = counts[owners[owner][2]]
+                address = q_address(bytes(view[at : at + CHANNEL_BYTES]))
+                if address is False:
+                    tally[2] += 1
+                elif address is None:
+                    tally[3] += 1
+                else:
+                    tally[0 if address == lba else 1] += 1
+            lba += 1
+    return tuple(TrackQ(number, *tally) for number, tally in counts.items())
+
+
 def _matches_generated(file: SubchannelFile, disc: Disc) -> bool:
     """Whether every sector of every track has the entry the archiver generates for it from the
     table of contents (see ``ccd.subchannel``)."""
@@ -264,26 +300,7 @@ def open_subchannel(path: Path, disc: Disc) -> SubchannelFile:
             f"last lead-out at {disc.total_sectors}"
         )
     probe = SubchannelFile(path, layout, first, entries, ())
-    counts = {t.number: [0, 0, 0, 0] for t in disc.tracks}
-    owners = [(t.start, t.end, counts[t.number]) for t in disc.tracks]
-    owner = 0
-    lba = 0
-    for chunk in probe.iter_deinterleaved(0, disc.total_sectors):
-        view = memoryview(chunk)
-        for at in range(CHANNEL_BYTES, len(chunk), ENTRY_BYTES):
-            while owner < len(owners) and lba >= owners[owner][1]:
-                owner += 1
-            if owner < len(owners) and lba >= owners[owner][0]:
-                tally = owners[owner][2]
-                address = q_address(bytes(view[at : at + CHANNEL_BYTES]))
-                if address is False:
-                    tally[2] += 1
-                elif address is None:
-                    tally[3] += 1
-                else:
-                    tally[0 if address == lba else 1] += 1
-            lba += 1
-    tracks = tuple(TrackQ(number, *tally) for number, tally in counts.items())
+    tracks = _count_tracks(probe, disc)
     in_place = sum(t.in_place for t in tracks)
     elsewhere = sum(t.elsewhere for t in tracks)
     if elsewhere and elsewhere >= in_place:
@@ -296,3 +313,106 @@ def open_subchannel(path: Path, disc: Disc) -> SubchannelFile:
     if layout == "deinterleaved" and _matches_generated(probe, disc):
         raise refuse("every entry is the one generated from the table of contents, so it cannot be told from a generated file")
     return SubchannelFile(path, layout, first, entries, tracks)
+
+
+# The conflicting sectors a refused merge names in its message.
+CONFLICTS_NAMED = 10
+
+
+class SubchannelMergeRefused(DiscError):
+    """Subchannel files of several dumps that are not merged, with the reason.
+
+    ``conflicts`` lists the disc sectors whose Q frames have a good CRC in more than one dump and
+    differ, empty when the refusal has another reason.
+    """
+
+    def __init__(self, reason: str, conflicts: Sequence[int] = ()) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.conflicts = list(conflicts)
+
+
+@dataclass(frozen=True)
+class Merged:
+    """The subchannel :func:`merge` wrote, and where its entries came from.
+
+    ``taken`` counts, for each file merged in the order given, the disc sectors whose entry came
+    from it, from sector 0 to the last lead-out. ``unconfirmed`` counts the sectors whose Q fails
+    its CRC in the first file and has a good CRC in exactly one other, which gives no address of
+    its own sector (another sector's, or none), so it was not taken. ``failing_alike`` counts the
+    sectors whose Q fails its CRC in every file with the same 12 bytes: a mark pressed on the
+    disc reads so, and a reread of it gives the same bytes again.
+    """
+
+    file: SubchannelFile
+    taken: tuple[int, ...]
+    unconfirmed: int
+    failing_alike: int
+
+
+def merge(files: Sequence[SubchannelFile], disc: Disc, path: Path) -> Merged:
+    """Write to ``path`` one subchannel of ``disc`` from the subchannel files of several dumps of it.
+
+    Each file must have been accepted for ``disc`` by :func:`open_subchannel`, and the dumps must
+    hold the same disc; checking that is the caller's part (see ``pipeline.merge_subchannel``). The
+    first file is the base: each sector, from sector 0 to the last lead-out, keeps its entry (all
+    96 bytes, P to W) unless its Q fails its CRC there. Such a sector of a track takes the entry of
+    the first other file whose Q has a good CRC and gives the sector's own address. A Q with a good
+    CRC that gives another sector's address, as a protection may master it, or no address (another
+    mode) is taken only when a second file holds the same Q, since nothing else confirms it.
+    Sectors outside every track (the gaps between sessions) keep the first file's entries.
+
+    The written file holds deinterleaved entries from sector 0, and the returned file's ``tracks``
+    count what its Qs hold.
+
+    :raises SubchannelMergeRefused: fewer than two files were given, or in some sector of a track two
+        files hold Q frames that both have a good CRC and differ. No rule says which of them the
+        disc holds, so none is picked. The message names the first such sectors.
+    """
+    if len(files) < 2:
+        raise SubchannelMergeRefused("a merge takes the subchannel files of at least two dumps")
+    total = disc.total_sectors
+    taken = [0] * len(files)
+    unconfirmed = failing_alike = 0
+    conflicts: list[int] = []
+    owners = _owners(disc)
+    owner = 0
+    lba = 0
+    with path.open("wb") as handle:
+        for chunks in zip(*(f.iter_deinterleaved(0, total) for f in files), strict=True):
+            out = bytearray(chunks[0])
+            for at in range(0, len(out), ENTRY_BYTES):
+                while owner < len(owners) and lba >= owners[owner][1]:
+                    owner += 1
+                inside = owner < len(owners) and lba >= owners[owner][0]
+                qs = [bytes(chunk[at + CHANNEL_BYTES : at + 2 * CHANNEL_BYTES]) for chunk in chunks]
+                chosen = 0
+                if inside:
+                    addresses = [q_address(q) for q in qs]
+                    good = [i for i, address in enumerate(addresses) if address is not False]
+                    if len({qs[i] for i in good}) > 1:
+                        conflicts.append(lba)
+                    elif good and good[0] != 0:
+                        if addresses[good[0]] == lba or len(good) > 1:
+                            chosen = good[0]
+                        else:
+                            unconfirmed += 1
+                    elif not good and len(set(qs)) == 1:
+                        failing_alike += 1
+                if chosen:
+                    out[at : at + ENTRY_BYTES] = chunks[chosen][at : at + ENTRY_BYTES]
+                taken[chosen] += 1
+                lba += 1
+            handle.write(out)
+    if conflicts:
+        named = ", ".join(str(c) for c in conflicts[:CONFLICTS_NAMED])
+        more = f" and {len(conflicts) - CONFLICTS_NAMED} more" if len(conflicts) > CONFLICTS_NAMED else ""
+        raise SubchannelMergeRefused(
+            f"{len(conflicts)} sectors have Q frames with a good CRC that differ between the dumps (sectors {named}{more}), "
+            "and nothing says which one the disc holds",
+            conflicts,
+        )
+    others = len(files) - 1
+    label = f"{files[0].path.name} merged with {others} other dump{'s' if others > 1 else ''}"
+    probe = SubchannelFile(path, "deinterleaved", 0, total, ())
+    return Merged(SubchannelFile(path, "deinterleaved", 0, total, _count_tracks(probe, disc), label), tuple(taken), unconfirmed, failing_alike)

@@ -314,7 +314,7 @@ def write_bincue_split(disc: Disc, directory: Path, name: str) -> Output:
         written.append(sub)
         record = {"file": sub, "layout": "deinterleaved", "sectors": sectors, "covers": "disc", "origin": "read"}
         notes.append(
-            f"{sub.name} holds the subchannel read from the disc ({disc.subchannel_file.path.name}), deinterleaved as "
+            f"{sub.name} holds the subchannel read from the disc ({disc.subchannel_file.name}), deinterleaved as "
             "CloneCD stores it: one 96-byte entry per sector, P to W, from sector 0 to the lead-out"
             + (", the gaps between sessions included" if len(disc.sessions) > 1 else "")
             + ". A reader that takes subchannel beside a cue sheet, such as rust-dos, finds it under the sheet's name."
@@ -380,7 +380,7 @@ def write_ccd(disc: Disc, directory: Path, name: str) -> Output:
     files = ccd.write_ccd(disc, directory, name, read)
     sectors = sum(stop - first for first, stop in ccd.image_ranges(disc))
     if read is not None:
-        origin = f"The .sub holds the subchannel read from the disc ({read.path.name}) for each sector the image holds."
+        origin = f"The .sub holds the subchannel read from the disc ({read.name}) for each sector the image holds."
     else:
         origin = (
             "The .sub subchannel is generated from the table of contents (P marks pregaps, Q carries "
