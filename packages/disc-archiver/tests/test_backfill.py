@@ -222,6 +222,17 @@ class BackfillTests(unittest.TestCase):
         self.assertEqual(self.add()[0], EXIT_OK)
         self.assertNotIn(b"\r", (self.rip / MANIFEST_NAME).read_bytes())
 
+    def test_mixed_line_endings_are_kept_line_by_line(self) -> None:
+        # CRLF lines with a final "}" ended by LF, as a hand edit leaves them, and then no final newline.
+        data = (self.rip / MANIFEST_NAME).read_bytes()
+        for ending in (b"}\n", b"}"):
+            (self.rip / COPY).unlink(missing_ok=True)
+            (self.rip / MANIFEST_NAME).write_bytes(data[: -len(b"}\r\n")] + ending)
+            self.assertEqual(self.add()[0], EXIT_OK)
+            after = (self.rip / MANIFEST_NAME).read_bytes()
+            self.assertTrue(after.endswith(b"]\r\n" + ending), after[-20:])
+            self.assertEqual(after.count(b"\n") - after.count(b"\r\n"), ending.count(b"\n"))
+
     def test_add_needs_the_notice_accepted(self) -> None:
         code, _, err = self.backfill("--add")
         self.assertEqual(code, EXIT_USAGE)

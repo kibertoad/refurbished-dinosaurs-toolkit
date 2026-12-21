@@ -184,8 +184,9 @@ the manifest has a Redump comparison, `redump.firstTrackPregap`. It appends a re
 to `inPlaceUpdates` (see [The output folder](#the-output-folder)) and writes the personal-use notice
 where it is missing. Before the manifest is replaced, the file beside the copy's cue sheet is
 compared with the new manifest as `check --manifest` compares it, and it must be `matched`.
-Every other byte of `rip-manifest.json` stays as it was: its line endings (CRLF from Windows, LF
-elsewhere), key order, indent and whether it escapes characters outside ASCII. A manifest that
+Every other byte of `rip-manifest.json` stays as it was: each line's ending (CRLF from Windows, LF
+elsewhere; a new or changed line takes the ending most lines have), key order, indent and whether
+it escapes characters outside ASCII. A manifest that
 `json.dumps` with an indent of 2 would not give back byte for byte, such as one edited by hand
 into another layout, is refused, as is any rip whose status is not `missing` or
 `notInManifest`. `--dry-run` checks the same, says what would change (the entry's `fields`) and

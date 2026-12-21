@@ -11,6 +11,7 @@ this in place: it writes the manifest as an image's and drops what the rip recor
 from __future__ import annotations
 
 import datetime
+import difflib
 import json
 import os
 import re
@@ -307,7 +308,7 @@ def add(folder: Path, log: Log, *, dry_run: bool = False, now: Callable[[], date
     assert finding.source is not None and finding.copy is not None
     path = folder / MANIFEST_NAME
     raw = path.read_bytes()
-    text, newline, ascii_only = _layout(raw, path)
+    text, ascii_only = _layout(raw, path)
     manifest = json.loads(text)
     source_hashes = file_hashes(finding.source, folder)
     sectors = int(source_hashes["size"]) // RAW_SECTOR  # type: ignore[call-overload]
@@ -335,7 +336,7 @@ def add(folder: Path, log: Log, *, dry_run: bool = False, now: Callable[[], date
         updates.append(record)
     else:
         raise Refused(f"{folder.name}: the manifest's {UPDATES} is not a list")
-    new_text = json.dumps(manifest, indent=2, ensure_ascii=ascii_only) + "\n"
+    new_text = _with_endings(text, json.dumps(manifest, indent=2, ensure_ascii=ascii_only))
     if dry_run:
         _verify(folder, manifest, finding.source)
         log(f"{folder.name}: would {'copy ' + finding.source.name + ' to ' if copied else 'record '}{copy_path} and add {', '.join(fields)}")
@@ -350,7 +351,7 @@ def add(folder: Path, log: Log, *, dry_run: bool = False, now: Callable[[], date
         if copied:
             finding.copy.unlink(missing_ok=True)
         raise
-    written = new_text.replace("\n", newline).encode("utf-8")
+    written = new_text.encode("utf-8")
     _replace(path, written)
     if path.read_bytes() != written:
         raise DiscError(f"{path} does not hold what was written")
@@ -360,30 +361,44 @@ def add(folder: Path, log: Log, *, dry_run: bool = False, now: Callable[[], date
     return Added(finding, copied, fields, record, notices)
 
 
-def _layout(raw: bytes, path: Path) -> tuple[str, str, bool]:
-    """The manifest's text with ``\\n`` line endings, the line ending it uses, and whether it
-    escapes characters outside ASCII. Raises :class:`Refused` when ``json.dumps`` with an indent
-    of 2, as the archiver writes it, would not give back the same bytes."""
+def _layout(raw: bytes, path: Path) -> tuple[str, bool]:
+    """The manifest's text and whether it escapes characters outside ASCII. Raises
+    :class:`Refused` when ``json.dumps`` with an indent of 2, as the archiver writes it, would not
+    give back the same text, line endings aside."""
     try:
-        decoded = raw.decode("utf-8")
+        text = raw.decode("utf-8")
     except UnicodeDecodeError as error:
         raise Refused(f"{path} is not UTF-8: {error}") from None
-    crlf = decoded.count("\r\n")
-    if crlf and crlf != decoded.count("\n"):
-        raise Refused(f"{path} mixes line endings, so it is not as the archiver wrote it")
-    newline = "\r\n" if crlf else "\n"
-    text = decoded.replace("\r\n", "\n")
+    body = "\n".join(line.rstrip("\r\n") for line in text.splitlines(keepends=True))
     try:
-        parsed = json.loads(text)
+        parsed = json.loads(body)
     except json.JSONDecodeError as error:
         raise Refused(f"cannot read {path}: {error}") from None
     for ascii_only in (True, False):
-        if json.dumps(parsed, indent=2, ensure_ascii=ascii_only) + "\n" == text:
-            return text, newline, ascii_only
+        if json.dumps(parsed, indent=2, ensure_ascii=ascii_only) == body:
+            return text, ascii_only
     raise Refused(
         f"{path} is not laid out as the archiver writes a manifest (two-space indent, one key per line), so "
         "fields cannot be added without changing other bytes"
     )
+
+
+def _with_endings(old: str, new: str) -> str:
+    """``new``, the manifest's lines with fields added, with each line ending as in ``old``: a
+    line left as it was keeps its own ending (the last one none, if it had none), and a new or
+    changed line takes the ending most of ``old``'s lines have."""
+    old_lines = old.splitlines(keepends=True)
+    old_bodies = [line.rstrip("\r\n") for line in old_lines]
+    old_endings = [line[len(body) :] for line, body in zip(old_lines, old_bodies, strict=True)]
+    common = "\r\n" if old_endings.count("\r\n") * 2 > len(old_endings) else "\n"
+    new_bodies = new.split("\n")
+    endings = [common] * len(new_bodies)
+    for tag, i1, i2, j1, _ in difflib.SequenceMatcher(a=old_bodies, b=new_bodies, autojunk=False).get_opcodes():
+        if tag == "equal":
+            endings[j1 : j1 + i2 - i1] = old_endings[i1:i2]
+    if old_endings and old_bodies[-1] == new_bodies[-1]:
+        endings[-1] = old_endings[-1]
+    return "".join(body + ending for body, ending in zip(new_bodies, endings, strict=True))
 
 
 def _insert(mapping: dict, key: str, value: object, after: tuple[str, ...]) -> dict:  # type: ignore[type-arg]
