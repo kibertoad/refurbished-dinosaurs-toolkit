@@ -12,25 +12,26 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Emit;
 
 /// <summary>One generated method that stands for a function of the original.</summary>
-internal sealed record GeneratedFunction(string Method, ushort Segment, ushort Offset, bool Typed);
+internal sealed record GeneratedFunction(string Method, ushort Segment, ushort Offset);
 
 /// <summary>
-/// The generator's C# for one executable, compiled for the check. It must come from a check build
-/// (<c>--GeneratedCodeCheckBuild</c>), whose direct calls of DOS and BIOS services report themselves to
-/// Spice86's service call observer. Two changes are made to it before compiling, and neither changes
-/// what it computes: each InterruptCall reports the interrupt to the checker first, and a subclass
-/// overrides every generated function so that, except for the function under check, it runs the
-/// original's code from the function's own address.
+/// The generator's C# for one executable, compiled for the check. It must be code at the generator's
+/// Exact level (<c>--GeneratedCode +AsmExact</c>), whose registers, flags and memory equal the
+/// original's after every instruction: at the default level the generator drops register and flag
+/// values no observed caller reads, which this check would report as differences. Two changes are made
+/// to it before compiling, and neither changes what it computes: each InterruptCall reports the
+/// interrupt to the checker first, and a subclass overrides every generated function so that, except
+/// for the function under check, it runs the original's code from the function's own address.
 /// </summary>
 internal sealed partial class GeneratedCode {
     private const string ClassName = "CfgGeneratedOverrides";
     private const string SubclassName = "LiftCheckedOverrides";
 
-    [GeneratedRegex(@"^(?<name>.+)_(?<segment>[0-9A-F]{4})_(?<offset>[0-9A-F]{4})_(?<linear>[0-9A-F]{5})(?<asm>_Asm)?$")]
+    [GeneratedRegex(@"^(?<name>.+)_(?<segment>[0-9A-F]{4})_(?<offset>[0-9A-F]{4})_(?<linear>[0-9A-F]{5})$")]
     private static partial Regex MethodName();
 
-    /// <summary>The statement a check build prints before each direct service call.</summary>
-    private const string ServiceCalled = "ServiceCalled(";
+    /// <summary>What the generator's header comment says in code at its Exact level.</summary>
+    private const string ExactLevel = "Fidelity: Exact";
 
     private GeneratedCode(Assembly assembly, IReadOnlyList<GeneratedFunction> functions) {
         Assembly = assembly;
@@ -46,13 +47,13 @@ internal sealed partial class GeneratedCode {
         List<GeneratedFunction> functions = [];
         List<MethodDeclarationSyntax> methods = [];
         CSharpParseOptions parseOptions = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview);
-        bool checkBuild = false;
+        bool exact = false;
         foreach (string file in Directory.GetFiles(directory, "*.cs").Order(StringComparer.Ordinal)) {
             if (Path.GetFileName(file) == "Program.cs") {
                 continue;
             }
             string source = File.ReadAllText(file);
-            checkBuild |= source.Contains(ServiceCalled, StringComparison.Ordinal);
+            exact |= source.Contains(ExactLevel, StringComparison.Ordinal);
             SyntaxTree tree = CSharpSyntaxTree.ParseText(source, parseOptions, file);
             SyntaxNode root = new InterruptRewriter().Visit(tree.GetRoot());
             trees.Add(CSharpSyntaxTree.Create((CSharpSyntaxNode)root, parseOptions, file));
@@ -64,14 +65,10 @@ internal sealed partial class GeneratedCode {
                 }
             }
         }
-        if (!checkBuild) {
+        if (!exact) {
             throw new InvalidDataException(
-                $"{directory} has no {ServiceCalled} statement, so it is not a check build and its direct service calls would go unseen: run record again");
+                $"{directory} has no '{ExactLevel}' header, so its registers and flags need not equal the original's: run record again, without a --GeneratedCode option in the config's spice86Arguments");
         }
-        HashSet<string> typed = methods
-            .Where(method => !IsActionWithoutParameters(method))
-            .Select(method => method.Identifier.Text)
-            .ToHashSet();
         StringBuilder subclass = new();
         subclass.AppendLine(Preamble);
         foreach (MethodDeclarationSyntax method in methods) {
@@ -79,15 +76,11 @@ internal sealed partial class GeneratedCode {
             string name = method.Identifier.Text;
             ushort segment = ushort.Parse(match.Groups["segment"].Value, NumberStyles.HexNumber, CultureInfo.InvariantCulture);
             ushort offset = ushort.Parse(match.Groups["offset"].Value, NumberStyles.HexNumber, CultureInfo.InvariantCulture);
-            bool isAsmWrapper = match.Groups["asm"].Success && typed.Contains(name[..^"_Asm".Length]);
-            if (isAsmWrapper) {
-                // The wrapper only moves registers into the typed method and back; the typed method is
-                // the one overridden.
-                continue;
-            }
-            bool isTyped = !IsActionWithoutParameters(method);
-            functions.Add(new GeneratedFunction(name, segment, offset, isTyped));
-            subclass.AppendLine(isTyped ? TypedOverride(method, segment, offset) : ActionOverride(name, segment, offset));
+            functions.Add(new GeneratedFunction(name, segment, offset));
+            subclass.AppendLine(method.ParameterList.Parameters.Count == 0
+                ? Override(name, segment, "", "", $"0x{offset:X4}")
+                // A method with several entries takes the offset of the entry, or 0 for its first one.
+                : Override(name, segment, "int loadOffset", "loadOffset", $"(ushort)(loadOffset == 0 ? 0x{offset:X4} : loadOffset)"));
         }
         subclass.AppendLine("}");
         trees.Add(CSharpSyntaxTree.ParseText(subclass.ToString(), parseOptions, "LiftCheckedOverrides.cs"));
@@ -115,73 +108,19 @@ internal sealed partial class GeneratedCode {
         return new GeneratedCode(assembly, functions);
     }
 
-    private static bool IsActionWithoutParameters(MethodDeclarationSyntax method) =>
-        method.ReturnType.ToString() == "Action" && method.ParameterList.Parameters.Count == 0;
-
-    private static string ActionOverride(string name, ushort segment, ushort offset) => $$"""
-            public override Action {{name}}() {
-                if (LiftHost.Current.EnterGenerated(0x{{segment:X4}}, 0x{{offset:X4}})) {
+    private static string Override(string name, ushort segment, string parameter, string argument, string offset) => $$"""
+            public override Action {{name}}({{parameter}}) {
+                if (LiftHost.Current.EnterGenerated(0x{{segment:X4}}, {{offset}})) {
                     try {
-                        return base.{{name}}();
+                        return base.{{name}}({{argument}});
                     } finally {
                         LiftHost.Current.LeaveGenerated();
                     }
                 }
-                LiftHost.Current.RunOriginal(0x{{segment:X4}}, 0x{{offset:X4}});
+                LiftHost.Current.RunOriginal(0x{{segment:X4}}, {{offset}});
                 return Returned;
             }
         """;
-
-    private static string TypedOverride(MethodDeclarationSyntax method, ushort segment, ushort offset) {
-        string name = method.Identifier.Text;
-        string returnType = method.ReturnType.ToString();
-        string parameters = method.ParameterList.ToString();
-        string arguments = string.Join(", ", method.ParameterList.Parameters.Select(parameter => parameter.Identifier.Text));
-        StringBuilder body = new();
-        foreach (ParameterSyntax parameter in method.ParameterList.Parameters) {
-            body.AppendLine($"        {Register(parameter.Identifier.Text)} = {parameter.Identifier.Text};");
-        }
-        body.AppendLine($"        LiftHost.Current.RunOriginal(0x{segment:X4}, 0x{offset:X4});");
-        string baseCall = $"base.{name}({arguments})";
-        string generatedBranch;
-        if (method.ReturnType is TupleTypeSyntax tuple) {
-            string values = string.Join(", ", tuple.Elements.Select(element => Register(element.Identifier.Text)));
-            body.AppendLine($"        return ({values});");
-            generatedBranch = $"return {baseCall};";
-        } else if (returnType == "void") {
-            generatedBranch = $"{baseCall}; return;";
-        } else {
-            string output = SingleOutput(method)
-                ?? throw new NotSupportedException($"{name} returns {returnType} and its summary names no single output");
-            body.AppendLine($"        return {output};");
-            generatedBranch = $"return {baseCall};";
-        }
-        return $$"""
-                public override {{returnType}} {{name}}{{parameters}} {
-                    if (LiftHost.Current.EnterGenerated(0x{{segment:X4}}, 0x{{offset:X4}})) {
-                        try {
-                            {{generatedBranch}}
-                        } finally {
-                            LiftHost.Current.LeaveGenerated();
-                        }
-                    }
-            {{body}}    }
-            """;
-    }
-
-    /// <summary>The register or flag property a typed method's parameter or tuple element names.</summary>
-    private static string Register(string name) {
-        if (name.EndsWith("Flag", StringComparison.Ordinal)) {
-            return char.ToUpperInvariant(name[0]) + name[1..];
-        }
-        return name.ToUpperInvariant();
-    }
-
-    private static string? SingleOutput(MethodDeclarationSyntax method) {
-        string trivia = method.GetLeadingTrivia().ToFullString();
-        Match match = Regex.Match(trivia, @"Outputs:\s*(?<register>[A-Za-z]+)\.");
-        return match.Success ? match.Groups["register"].Value : null;
-    }
 
     private static MetadataReference[] References() {
         string trusted = (string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") ?? string.Empty;
@@ -267,13 +206,17 @@ internal sealed partial class GeneratedCode {
     private sealed class InterruptRewriter : CSharpSyntaxRewriter {
         /// <summary>
         /// <c>return other();</c> in a generated function is a jump to another function's code. It
-        /// becomes a call of LiftJump, which runs that code as the original's.
+        /// becomes a call of LiftJump, which runs that code as the original's. A jump to a method with
+        /// several entries passes the entry's offset, or 0 for its first one.
         /// </summary>
         public override SyntaxNode? VisitReturnStatement(ReturnStatementSyntax node) {
-            if (node.Expression is InvocationExpressionSyntax { Expression: IdentifierNameSyntax target, ArgumentList.Arguments.Count: 0 }
+            if (node.Expression is InvocationExpressionSyntax { Expression: IdentifierNameSyntax target, ArgumentList.Arguments: { Count: <= 1 } arguments }
                 && MethodName().Match(target.Identifier.Text) is { Success: true } match) {
+                string offset = arguments is [{ Expression: LiteralExpressionSyntax { Token.Value: int and not 0 and int entry } }]
+                    ? $"{entry:X4}"
+                    : match.Groups["offset"].Value;
                 ExpressionSyntax jump = SyntaxFactory.ParseExpression(
-                    $"LiftJump(0x{match.Groups["segment"].Value}, 0x{match.Groups["offset"].Value})");
+                    $"LiftJump(0x{match.Groups["segment"].Value}, 0x{offset})");
                 return node.WithExpression(jump.WithTriviaFrom(node.Expression));
             }
             return base.VisitReturnStatement(node);

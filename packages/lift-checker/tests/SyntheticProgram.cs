@@ -5,14 +5,18 @@ using System.Text.Json;
 
 /// <summary>
 /// A real-mode DOS program assembled by hand, with a restoration checkout, a GAME_DIR and an
-/// installation around it. The program asks DOS for its version, calls one function twice with
-/// different inputs, and then waits in a loop until the record run stops it. The function doubles
-/// AX and either increments it (below 10) or stores it at DS:0040, so its two calls take the two
-/// ways of its one branch.
+/// installation around it. The program asks DOS for its version, calls one function,
+/// calls a second one, and then waits in a loop until the record run stops it. The function doubles
+/// AX and either increments it (below 10) or stores it at DS:0040, so its calls take the two
+/// ways of its one branch. The second function asks for the version again, calls the first, and ends
+/// with a jump into it.
 /// </summary>
 internal sealed class SyntheticProgram : IDisposable {
     /// <summary>The function's start in the inventory's notation.</summary>
     public const string FunctionStart = "1000:0014";
+
+    /// <summary>The start of the function that makes an interrupt, a call and a jump.</summary>
+    public const string CallerStart = "1000:002A";
 
     public static readonly byte[] Code = [
         0x0E,             // 00 push cs
@@ -22,7 +26,7 @@ internal sealed class SyntheticProgram : IDisposable {
         0xB8, 0x03, 0x00, // 06 mov ax,3
         0xE8, 0x08, 0x00, // 09 call 0014
         0xB8, 0x07, 0x00, // 0C mov ax,7
-        0xE8, 0x02, 0x00, // 0F call 0014
+        0xE8, 0x18, 0x00, // 0F call 002A
         0xEB, 0xFE,       // 12 jmp 0012
         0x55,             // 14 push bp
         0x89, 0xE5,       // 15 mov bp,sp
@@ -34,6 +38,14 @@ internal sealed class SyntheticProgram : IDisposable {
         0x40,             // 23 inc ax
         0x5D,             // 24 pop bp
         0xC3,             // 25 ret
+        0x90, 0xC3,       // 26 nop; ret, never run
+        0x90, 0xC3,       // 28 nop; ret, never run
+        0xB4, 0x30,       // 2A mov ah,30h
+        0xCD, 0x21,       // 2C int 21h, the DOS version
+        0xB8, 0x04, 0x00, // 2E mov ax,4
+        0xE8, 0xE0, 0xFF, // 31 call 0014
+        0xB8, 0x07, 0x00, // 34 mov ax,7
+        0xEB, 0xDB,       // 37 jmp 0014
     ];
 
     public SyntheticProgram() {
@@ -47,7 +59,8 @@ internal sealed class SyntheticProgram : IDisposable {
             "start\tsize\tname\tout_of_scope\tranges\tlift\tlift_reason\n" +
             $"{FunctionStart}\t18\tdouble_it\t\t\tnone\t\n" +
             "1000:0026\t2\tnever_generated\t\t\tnone\t\n" +
-            "1000:0028\t2\tleft_out\t\t\texcluded\tkept by hand\n");
+            "1000:0028\t2\tleft_out\t\t\texcluded\tkept by hand\n" +
+            $"{CallerStart}\t15\tcalls_and_jumps\t\t\tnone\t\n");
         File.WriteAllText(ProvenancePath, "xxh3\t0\n");
         WriteConfig(Convert.ToHexStringLower(SHA256.HashData(Executable)));
     }

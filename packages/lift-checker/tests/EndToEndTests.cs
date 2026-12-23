@@ -26,19 +26,19 @@ public sealed class EndToEndTests(RecordedProgram recorded) : IClassFixture<Reco
     public void RecordSavesACaseForEachCallAndTheGeneratedCodeWithItsGenerator() {
         Assert.Equal(0, recorded.Record.Exit);
         string cases = Path.Join(_program.GameDir, "lift", "cases", "PROG.EXE", "1000_0014");
-        Assert.Equal(["0", "1"], Directory.GetDirectories(cases).Select(Path.GetFileName).Order());
+        Assert.Equal(["0", "1", "2"], Directory.GetDirectories(cases).Select(Path.GetFileName).Order());
         GeneratedProvenance provenance = Revisions.ReadGenerated(_program.Generated);
         Assert.Equal(Revisions.Spice86, provenance.Generator);
         Assert.Equal(Revisions.Checker, provenance.Recorder);
     }
 
     [Fact]
-    public void CheckFindsBothCasesAgreeAndBothBranchOutcomesReached() {
+    public void CheckFindsEveryCaseAgreesAndBothBranchOutcomesReached() {
         Assert.Equal(0, recorded.Check.Exit);
         Dictionary<string, string> function = Assert.Single(SyntheticProgram.ReadTsv(Path.Join(_program.Reports, "functions.tsv")),
             row => row["start"] == SyntheticProgram.FunctionStart);
-        Assert.Equal("2", function["cases"]);
-        Assert.Equal("2", function["agree"]);
+        Assert.Equal("3", function["cases"]);
+        Assert.Equal("3", function["agree"]);
         Assert.Equal("0", function["disagree"]);
         Assert.Equal("0", function["original failures"]);
         Assert.Equal("2", function["branch outcomes"]);
@@ -51,7 +51,24 @@ public sealed class EndToEndTests(RecordedProgram recorded) : IClassFixture<Reco
         Assert.Equal(Revisions.Spice86, summary.RootElement.GetProperty("generator").GetString());
         Assert.Equal(Revisions.Checker, summary.RootElement.GetProperty("checker").GetString());
         Assert.Equal(Revisions.Spice86, summary.RootElement.GetProperty("harness").GetString());
-        Assert.Equal(1, summary.RootElement.GetProperty("agreeAndFullyCovered").GetInt32());
+        Assert.Equal(2, summary.RootElement.GetProperty("agreeAndFullyCovered").GetInt32());
+    }
+
+    [Fact]
+    public void CheckFollowsAnInterruptACallAndAJumpInBothCopies() {
+        using SyntheticProgram copy = _program.CopyTo();
+        (int exit, _, _) = copy.Run("check", "--function", SyntheticProgram.CallerStart);
+        Assert.Equal(0, exit);
+        Dictionary<string, string> function = Assert.Single(SyntheticProgram.ReadTsv(Path.Join(copy.Reports, "functions.partial.tsv")));
+        Assert.Equal("1", function["cases"]);
+        Assert.Equal("1", function["agree"]);
+        foreach (string trace in new[] { "0.original.txt", "0.lifted.txt" }) {
+            string[] events = File.ReadAllLines(Path.Join(copy.Reports, "trace", "1000_002A", trace))
+                .Where(line => !line.StartsWith("W ", StringComparison.Ordinal))
+                .Select(line => line.Split(' ')[0])
+                .ToArray();
+            Assert.Equal(["SVC", "CALL", "JMP", "exit"], events);
+        }
     }
 
     [Fact]
@@ -82,10 +99,31 @@ public sealed class EndToEndTests(RecordedProgram recorded) : IClassFixture<Reco
         Assert.Equal(0, exit);
         Dictionary<string, string> function = SyntheticProgram.ReadTsv(Path.Join(copy.Reports, "functions.tsv"))
             .Single(row => row["start"] == SyntheticProgram.FunctionStart);
-        // The first call (AX 3, doubled to 6) increments; the second (AX 7) stores and agrees.
+        // The calls with AX 3 and 4 increment; the one with AX 7 stores and agrees.
         Assert.Equal("1", function["agree"]);
-        Assert.Equal("1", function["disagree"]);
+        Assert.Equal("2", function["disagree"]);
         Assert.Contains("EAX 7/8", function["first difference"]);
+    }
+
+    [Fact]
+    public void CheckRunsAMethodThatTakesItsEntryOffset() {
+        // The shape the generator prints for a method with several entries; 0 is the first entry.
+        using SyntheticProgram copy = _program.CopyTo();
+        foreach (string file in Directory.GetFiles(copy.Generated, "*.cs")) {
+            string source = File.ReadAllText(file);
+            string method = System.Text.RegularExpressions.Regex.Match(source, @"\w+_0014_[0-9A-F]{5}\(\)").Value;
+            if (method.Length > 0) {
+                File.WriteAllText(file, source
+                    .Replace($"Action {method} {{", $"Action {method[..^2]}(int loadOffset) {{", StringComparison.Ordinal)
+                    .Replace(method, $"{method[..^2]}(0x0000)", StringComparison.Ordinal));
+            }
+        }
+        (int exit, _, string error) = copy.Run("check");
+        Assert.Equal("", error);
+        Assert.Equal(0, exit);
+        Dictionary<string, Dictionary<string, string>> functions = SyntheticProgram.ReadTsv(Path.Join(copy.Reports, "functions.tsv")).ToDictionary(row => row["start"]);
+        Assert.Equal("3", functions[SyntheticProgram.FunctionStart]["agree"]);
+        Assert.Equal("1", functions[SyntheticProgram.CallerStart]["agree"]);
     }
 
     [Fact]
@@ -110,14 +148,14 @@ public sealed class EndToEndTests(RecordedProgram recorded) : IClassFixture<Reco
     }
 
     [Fact]
-    public void CheckRefusesGeneratedCodeThatIsNotACheckBuild() {
+    public void CheckRefusesGeneratedCodeBelowTheExactLevel() {
         using SyntheticProgram copy = _program.CopyTo();
         foreach (string file in Directory.GetFiles(copy.Generated, "*.cs")) {
-            File.WriteAllLines(file, File.ReadAllLines(file).Where(line => !line.Contains("ServiceCalled(", StringComparison.Ordinal)));
+            File.WriteAllText(file, File.ReadAllText(file).Replace(". Fidelity: Exact", "", StringComparison.Ordinal));
         }
         (int exit, _, string error) = copy.Run("check");
         Assert.Equal(1, exit);
-        Assert.Contains("not a check build", error);
+        Assert.Contains("Fidelity: Exact", error);
     }
 
     [Fact]

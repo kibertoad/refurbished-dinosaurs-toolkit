@@ -12,11 +12,11 @@ program is in a config file, and the inventory layout (`coverage/<build>/<file>.
 `.provenance.tsv`) is the protocol's. Every restoration of a real-mode DOS game would need the
 same tool, so it belongs here ([ADR 0001](0001-repository-boundary.md)).
 
-The checker runs Spice86 in-process and uses three Spice86 features that no nuget.org release of
-Spice86 has: an event for each DOS or BIOS service call with the check-build generator option
-(`--GeneratedCodeCheckBuild`), state capture and restore for the PIC and the PIT
+The checker runs Spice86 in-process and uses four Spice86 features that no nuget.org release of
+Spice86 has: an event for each DOS or BIOS service call, the generator's `AsmExact` level
+(`--GeneratedCode`), state capture and restore for the PIC and the PIT
 (`Machine.CaptureDeviceState`), and a hold on hardware interrupt delivery
-(`DualPic.HoldDelivery`). nuget.org's newest Spice86 is 16.1.0, from August 2026. Spice86
+(`HardwareInterruptGate.HoldDelivery`). nuget.org's newest Spice86 is 16.1.0, from August 2026. Spice86
 publishes a pre-release package for each master commit only to GitHub Packages, which needs a
 GitHub token even to read, and its `latest` GitHub release is rebuilt from master and replaces its
 assets, so a build from it cannot be repeated.
@@ -52,6 +52,12 @@ function's lift state, so the Spice86 a state was checked with is part of its pr
    `.artifacts/local-inputs.json`, and `--repository` (default: the current directory) replaces
    finding the checkout by `tools/project-config.json`. The config keeps the protocol's inventory
    layout.
+6. The generated code is recorded and checked at Spice86's `AsmExact` level, where registers, flags
+   and memory equal the original's after every instruction. The default level drops values that no
+   observed caller reads, so the checker's comparison of every register and flag at the return would
+   report correct code as disagreeing. Comparing only the outputs the generator lists was rejected:
+   the check would then trust the analysis of the generator it is checking. A lift state covers the
+   `AsmExact` code, which is longer and less readable than the default level's.
 
 ## Consequences
 
@@ -59,7 +65,7 @@ function's lift state, so the Spice86 a state was checked with is part of its pr
   same tool version runs the same Spice86.
 - Moving to another Spice86 is a change to `Spice86.props` and a release. A Spice86 fix that the
   checker needs waits for that release.
-- When a nuget.org release of Spice86 has the three features, the checker can take Spice86 by a
+- When a nuget.org release of Spice86 has the four features, the checker can take Spice86 by a
   `PackageReference` instead. The tool's interface stays as it is; the package's contents and
   build change.
 - The CI job and the release build Spice86 from source, which adds a shallow fetch and a Spice86

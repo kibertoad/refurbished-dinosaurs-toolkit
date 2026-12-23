@@ -112,7 +112,7 @@ internal sealed class Recorder {
             StackPhysical = stack,
             Depth = Depth,
             Files = DosFiles.Read(_session.Machine.Dos.FileManager),
-            Devices = _session.Machine.CaptureDeviceState(),
+            Devices = _session.Machine.CaptureDeviceState(MachineDevices.Pic | MachineDevices.Pit),
             Near = ((ushort)state.CS, returnIp),
             Far = (returnCs, returnIp),
         };

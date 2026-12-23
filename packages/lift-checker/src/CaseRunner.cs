@@ -3,6 +3,7 @@ namespace RefurbishedDinosaurs.LiftChecker;
 using Spice86.Core.Emulator.CPU;
 using Spice86.Core.Emulator.CPU.CfgCpu;
 using Spice86.Core.Emulator.CPU.CfgCpu.ParsedInstruction;
+using Spice86.Core.Emulator.CPU.InterruptDelivery;
 using Spice86.Core.Emulator.Devices.ExternalInput;
 using Spice86.Core.Emulator.InterruptHandlers;
 using Spice86.Core.Emulator.InterruptHandlers.Common.Contracts;
@@ -196,7 +197,7 @@ public sealed class CaseRunner : IServiceCallObserver {
         // Held, not masked: the program's own masks stay as restored, and the hold lists where the copy
         // would have been interrupted. Under a hold the generated code's CheckExternalEvents also leaves
         // input and device events pending, as the interpreter's ExecuteNext does.
-        _hold = _machine.DualPic.HoldDelivery();
+        _hold = _cpu.InterruptGate.HoldDelivery();
         _case = data;
         _state.IsRunning = true;
         _result = new CopyResult { LowestStack = (ushort)data.Entry.Esp };
@@ -220,8 +221,8 @@ public sealed class CaseRunner : IServiceCallObserver {
         _mode = Mode.None;
         _tap.StopReplay();
         if (_hold is { } hold) {
-            foreach (HeldInterruptDelivery delivery in hold.HeldDeliveries) {
-                _result.HeldInterrupts.Add($"IRQ {delivery.Irq} (INT {delivery.VectorNumber:X2}) at {delivery.Address}");
+            foreach (HardwareInterruptRequest delivery in hold.HeldDeliveries) {
+                _result.HeldInterrupts.Add($"IRQ {delivery.Irq} (INT {delivery.VectorNumber:X2}) at {delivery.Point.Address}");
             }
             if (hold.DroppedDeliveryCount > 0) {
                 _result.HeldInterrupts.Add($"{hold.DroppedDeliveryCount} more");
@@ -438,7 +439,7 @@ public sealed class CaseRunner : IServiceCallObserver {
     /// <summary>
     /// A DOS or BIOS service is about to run. It is logged when the function's own code called it:
     /// through an INT of its own (the original's copy, and InterruptCall in the generated copy), or
-    /// directly from the generated method (Spice86 reports that from the check build's
+    /// directly from the generated method (Spice86 reports that from the generated
     /// <c>ServiceCalled</c> statement). The event holds the vector, the selector, the service and the
     /// inputs its entry binds; for a service whose entry binds no implementation, which is always reached
     /// through the stub, it holds the registers and flags instead.
@@ -508,7 +509,7 @@ public sealed class CaseRunner : IServiceCallObserver {
 
     /// <summary>
     /// Runs the original's code of a callee from its entry until it returns past the frame its caller
-    /// pushed. The caller's helper (NearCall, FarCall, a typed call or InterruptCall) has pushed the
+    /// pushed. The caller's helper (NearCall, FarCall or InterruptCall) has pushed the
     /// return address already.
     /// </summary>
     public void RunOriginal(ushort segment, ushort offset) {

@@ -10,6 +10,10 @@
     <ContinuousIntegrationBuild Condition="'$(CI)' == 'true'">true</ContinuousIntegrationBuild>
     <!-- Spice86's projects bring their own analyzers and package pins; this package keeps its own warnings. -->
     <NoWarn>$(NoWarn);NU1608</NoWarn>
+    <!-- Spice86's projects are not in LiftChecker.slnx, and a solution build gives such projects their
+         default configuration: a Release build would carry a Debug Spice86, and its pack would look for
+         Release files that were never built. -->
+    <ShouldUnsetParentConfigurationAndPlatform>false</ShouldUnsetParentConfigurationAndPlatform>
   </PropertyGroup>
   <!-- The committed version is a placeholder: the release workflow passes -p:Version from the
        dinorefurb-lift-checker@ tag it creates. -->

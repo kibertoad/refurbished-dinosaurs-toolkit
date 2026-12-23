@@ -26,8 +26,8 @@ the same checker.
 ### The bundled Spice86
 
 The checker runs Spice86 in-process and needs Spice86 features that no nuget.org release of
-Spice86 has yet: an event for each DOS or BIOS service call and the check-build generator option
-(`--GeneratedCodeCheckBuild`), state capture and restore for the PIC and the PIT, and a hold on
+Spice86 has yet: an event for each DOS or BIOS service call, the generator's `AsmExact` level
+(`--GeneratedCode`), state capture and restore for the PIC and the PIT, and a hold on
 hardware interrupt delivery. The package is built against Spice86 from source at the commit that
 `Spice86.props` pins and carries Spice86's assemblies, with Spice86's licence and notice in
 `licenses/Spice86/`. `dinorefurb-lift version` prints that commit. The record, the generated code
@@ -55,7 +55,7 @@ with its `.provenance.tsv` beside it. `--installed` is an installation of the ga
 C: as the config says.
 
 Exit codes: 0 when the command finished, 1 when it failed (a missing or malformed file, an
-executable whose SHA-256 is not the config's, generated code that is not a check build or does
+executable whose SHA-256 is not the config's, generated code that is not at the `AsmExact` level or does
 not compile), 2 for a usage error.
 
 ### record
@@ -72,13 +72,18 @@ from the calls already kept, it saves a case in `GAME_DIR/lift/cases/<file>/<sta
 registers and flags at entry, the first 1088 KiB of memory, the address the call returned to and
 whether it was near or far, the registers at the return, every port read the call made outside
 hardware interrupts, the files DOS had open, and the state of the interrupt controllers and the
-timer (Spice86's `Machine.CaptureDeviceState`). A call that never returns, or that reads ports more
+timer (Spice86's `Machine.CaptureDeviceState`, asked for those two devices only). A call that never returns, or that reads ports more
 than 50,000 times, is not kept.
 
-Spice86 generates the C# as a check build (`--GeneratedCodeCheckBuild`), which prints a
-`ServiceCalled` statement before each direct call of a DOS or BIOS service, so that call reports
-itself to Spice86's service call observer as a call through the vector does; `check` refuses
-generated code without it. When the run ends at `stopAfterCycles`, Spice86 writes its dump to
+Spice86 generates the C# with `--GeneratedCode +CheckBuild,+AsmExact`. At the `AsmExact` level the
+registers, flags and memory equal the original's after every instruction, and DOS and BIOS services
+are called through their interrupt vectors. At Spice86's default level the generator leaves out
+register and flag values that no observed caller reads, so a function can return with other
+registers than the original's and `check` would report it as disagreeing; `check` refuses generated
+code that is not at the `AsmExact` level. The lift states are therefore about the `AsmExact` code in
+`GAME_DIR/lift/generated/`, and say nothing about code Spice86 generates at its default level.
+`CheckBuild` prints every port access on its own. Leave `--GeneratedCode` out of the config's
+`spice86Arguments`. When the run ends at `stopAfterCycles`, Spice86 writes its dump to
 `--work/dump`, and the generated C# in it is copied to `GAME_DIR/lift/generated/<file>/`, so the
 cases and the generated code come from the same run. Beside the code, `lift-provenance.json` names
 the Spice86 that generated it and the checker that recorded it.
@@ -108,7 +113,7 @@ runs two copies:
 - the function's generated method, callees as the original's code.
 
 Before each copy it puts the interrupt controllers and the timer back in the state the case saved,
-holds hardware interrupt delivery (`DualPic.HoldDelivery`) until the copy ends, opens the files DOS
+holds hardware interrupt delivery (`HardwareInterruptGate.HoldDelivery`) until the copy ends, opens the files DOS
 had open at the recorded call's entry at their handles and positions, and gives the copy the
 recorded port reads, per port and width in recorded order. No port access reaches a device during
 a check. Under the hold the controllers keep the masks the program set, no interrupt reaches the
@@ -224,12 +229,15 @@ show, and prints the list:
 - memory writes are compared by byte, so the width of a write is not compared;
 - device state that Spice86 keeps in C# objects other than the PIC and the PIT (VGA, DMA, Sound
   Blaster, mouse driver, XMS driver, DOS beyond its open files) is not put back to the recorded
-  call's state;
+  call's state, though Spice86 can capture it;
 - file contents on C: are not put back to the recorded call's state: the check starts from a new
   copy of the run's C: folder, and a file one copy writes stays written for the copies after it.
 
-Branch probes in generated code are not in Spice86, so branch coverage comes from the original's
-copy only.
+Branch coverage comes from the original's copy only: the checker does not read the branch probes
+Spice86 prints in the generated code.
+
+A function that Spice86 generates as a later entry of another function's method has no method of its
+own name, and `inventory` writes it as `none`.
 
 ## Building from source
 

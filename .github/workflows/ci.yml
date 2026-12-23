@@ -155,9 +155,9 @@ jobs:
           global-json-file: global.json
       - name: Check out the pinned Spice86
         run: sh packages/lift-checker/checkout-spice86.sh "$RUNNER_TEMP/spice86"
-      - run: dotnet build packages/lift-checker/LiftChecker.slnx -p:Spice86Root="$RUNNER_TEMP/spice86" -v minimal
-      - run: dotnet test --project packages/lift-checker/tests/RefurbishedDinosaurs.LiftChecker.Tests.csproj -p:Spice86Root="$RUNNER_TEMP/spice86" --no-build --no-progress -v minimal
-      - run: dotnet pack packages/lift-checker/src/RefurbishedDinosaurs.LiftChecker.csproj -p:Spice86Root="$RUNNER_TEMP/spice86" --no-build -c Debug --output artifacts
+      - run: dotnet build packages/lift-checker/LiftChecker.slnx -c Release -p:Spice86Root="$RUNNER_TEMP/spice86" -v minimal
+      - run: dotnet test --project packages/lift-checker/tests/RefurbishedDinosaurs.LiftChecker.Tests.csproj -c Release -p:Spice86Root="$RUNNER_TEMP/spice86" --no-build --no-progress -v minimal
+      - run: dotnet pack packages/lift-checker/src/RefurbishedDinosaurs.LiftChecker.csproj -c Release -p:Spice86Root="$RUNNER_TEMP/spice86" --no-build --output artifacts
   # Builds the standalone Disc Archiver download (no Python needed) on each platform players use,
   # with the pinned redumper, and starts both executables. The zips are kept for a week for trying.
   disc-archiver-bundle:

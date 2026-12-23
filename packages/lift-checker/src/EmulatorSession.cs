@@ -75,9 +75,11 @@ internal sealed class EmulatorSession : IDisposable {
             "--HttpApiPort", "0",
             "--UseCodeOverride", "false",
             "--ReloadCfgGraph", "false",
-            // The generated code then reports each direct call of a DOS or BIOS service to the service
-            // call observer, as a call through the interrupt vector does.
-            "--GeneratedCodeCheckBuild",
+            // CheckBuild reports each direct call of a DOS or BIOS service to the service call observer,
+            // as a call through the interrupt vector does, and prints every port access on its own.
+            // AsmExact keeps the registers, flags and memory equal to the original's after every
+            // instruction, which the comparison relies on.
+            "--GeneratedCode", "+CheckBuild,+AsmExact",
             "--SilencedLogs",
         ];
         arguments.AddRange(config.Spice86Arguments);
