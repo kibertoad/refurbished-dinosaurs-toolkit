@@ -41,7 +41,8 @@ internal sealed class InventoryRow {
                 if (endSegment != segment) {
                     throw new InvalidDataException($"range {pair} crosses segments");
                 }
-                result.Add((segment, start, end));
+                // A range that ends at the end of its segment is written with the end offset 0000.
+                result.Add((segment, start, end == 0 ? 0x10000 : end));
             }
             return result;
         }

@@ -25,34 +25,38 @@ internal sealed class EmulatorSession : IDisposable {
     public string DriveC { get; }
 
     /// <summary>
-    /// Makes a C: folder in <paramref name="work"/>, as the config describes. The record run's
-    /// folder (<c>c</c>) is reused when it exists; <paramref name="fresh"/> deletes the folder and
-    /// copies it again, so that the files a previous run wrote are not in it.
+    /// Makes a C: folder in <paramref name="work"/>, as the config describes, in place of the one an
+    /// earlier run left, so that neither the files that run wrote nor an older config's layout are in it.
+    /// The new folder replaces the old one only once it is complete and holds the config's program.
     /// </summary>
     public static string PrepareDriveC(LiftConfig config, string gameDir, string installed, string work,
-        string folderName = "c", bool fresh = false) {
+        string folderName) {
         string driveC = Path.Join(work, folderName);
-        if (Directory.Exists(driveC)) {
-            if (!fresh) {
-                return driveC;
-            }
-            Directory.Delete(driveC, recursive: true);
+        string partial = driveC + ".partial";
+        if (Directory.Exists(partial)) {
+            DeleteDirectory(partial);
         }
+        Directory.CreateDirectory(partial);
         string foldersFrom = Path.Join(gameDir, config.DriveC.FoldersFrom);
         foreach (string folder in Directory.GetDirectories(foldersFrom)) {
             string name = Path.GetFileName(folder);
             if (config.DriveC.SkipFolders.Contains(name, StringComparer.OrdinalIgnoreCase)) {
                 continue;
             }
-            CopyDirectory(folder, Path.Join(driveC, name));
+            CopyDirectory(folder, Path.Join(partial, name));
         }
         foreach (FileCopy copy in config.DriveC.Files) {
-            CopyFile(Path.Join(gameDir, copy.From), Path.Join(driveC, copy.To));
+            CopyFile(Path.Join(gameDir, copy.From), Path.Join(partial, copy.To));
         }
-        CopyDirectory(installed, Path.Join(driveC, config.DriveC.InstallationTo));
+        CopyDirectory(installed, Path.Join(partial, config.DriveC.InstallationTo));
         foreach (FileCopy copy in config.DriveC.InstallationFiles) {
-            CopyFile(Path.Join(installed, copy.From), Path.Join(driveC, copy.To));
+            CopyFile(Path.Join(installed, copy.From), Path.Join(partial, copy.To));
         }
+        VerifyProgram(config, partial);
+        if (Directory.Exists(driveC)) {
+            DeleteDirectory(driveC);
+        }
+        Directory.Move(partial, driveC);
         return driveC;
     }
 
@@ -86,6 +90,10 @@ internal sealed class EmulatorSession : IDisposable {
         Configuration configuration = new CommandLineParser().ParseCommandLine([.. arguments])
             ?? throw new ArgumentException("Spice86 rejected the command line: " + string.Join(' ', arguments));
         Spice86DependencyInjection injection = new(configuration);
+        if (!injection.Machine.CpuState.IsRunning) {
+            injection.Dispose();
+            throw new InvalidDataException($"Spice86 could not start {executable}");
+        }
         ushort startCs = injection.Machine.CpuState.CS;
         ushort loadSegment = (ushort)(startCs - AddressMap.ReadInitialCs(image));
         return new EmulatorSession(injection, configuration, new AddressMap(config.InventorySegment, loadSegment), driveC);
@@ -103,6 +111,14 @@ internal sealed class EmulatorSession : IDisposable {
     }
 
     public void Dispose() => Injection.Dispose();
+
+    /// <summary>Deletes a folder with the files a program in it made read-only, which Windows refuses to delete.</summary>
+    private static void DeleteDirectory(string directory) {
+        foreach (string file in Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories)) {
+            File.SetAttributes(file, FileAttributes.Normal);
+        }
+        Directory.Delete(directory, recursive: true);
+    }
 
     private static void CopyDirectory(string from, string to) {
         Directory.CreateDirectory(to);

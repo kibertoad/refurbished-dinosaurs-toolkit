@@ -20,9 +20,11 @@ internal enum InstructionClass {
 internal sealed class Instructions {
     private readonly IMemory _memory;
     private readonly InstructionParser _parser;
+    private readonly State _state;
 
     public Instructions(IMemory memory, State state) {
         _memory = memory;
+        _state = state;
         _parser = new InstructionParser(memory, state, new SequentialIdAllocator());
     }
 
@@ -31,7 +33,10 @@ internal sealed class Instructions {
         return instruction.Length;
     }
 
-    /// <summary>The class of the instruction at an address, and for INT its vector.</summary>
+    /// <summary>
+    /// The class of the instruction at an address, and for INT its vector. INTO is an interrupt when
+    /// the overflow flag is set, which makes the CPU take it.
+    /// </summary>
     public (InstructionClass Class, byte Vector) Classify(ushort segment, ushort offset) {
         uint address = (uint)(segment * 16 + offset);
         int index = 0;
@@ -51,6 +56,7 @@ internal sealed class Instructions {
             0xFF when reg is 4 or 5 => (InstructionClass.IndirectJump, 0),
             0xCD => (InstructionClass.Interrupt, next),
             0xCC => (InstructionClass.Interrupt, 3),
+            0xCE when _state.OverflowFlag => (InstructionClass.Interrupt, 4),
             _ => (InstructionClass.Other, 0),
         };
     }

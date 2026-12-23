@@ -30,18 +30,24 @@ internal static class Program {
             output.WriteLine($"spice86 {Revisions.Spice86}");
             return 0;
         }
+        string[]? known = args[0] switch {
+            "record" => ["config", "game-dir", "installed", "work", "frames", "repository"],
+            "check" => ["config", "game-dir", "installed", "work", "function", "repository"],
+            "inventory" => ["config", "game-dir", "repository"],
+            _ => null,
+        };
+        if (known is null) {
+            error.WriteLine(Usage);
+            return 2;
+        }
         Dictionary<string, string> options = [];
         for (int i = 1; i < args.Length; i++) {
-            if (!args[i].StartsWith("--", StringComparison.Ordinal) || i + 1 >= args.Length) {
+            if (!args[i].StartsWith("--", StringComparison.Ordinal) || !known.Contains(args[i][2..]) || i + 1 >= args.Length) {
                 error.WriteLine($"unexpected argument {args[i]}");
                 error.WriteLine(Usage);
                 return 2;
             }
             options[args[i][2..]] = args[++i];
-        }
-        if (args[0] is not ("record" or "check" or "inventory")) {
-            error.WriteLine(Usage);
-            return 2;
         }
         try {
             LiftConfig config = LiftConfig.Load(Required(options, "config"));
@@ -64,8 +70,13 @@ internal static class Program {
             error.WriteLine(exception.Message);
             error.WriteLine(Usage);
             return 2;
-        } catch (Exception exception) when (exception is ArgumentException or IOException or InvalidDataException or System.Text.Json.JsonException) {
+        } catch (Exception exception) when (exception is ArgumentException or IOException or InvalidDataException
+            or FormatException or OverflowException or UnauthorizedAccessException or System.Text.Json.JsonException) {
             error.WriteLine(exception.Message);
+            return 1;
+        } catch (Exception exception) when (exception is not OutOfMemoryException) {
+            // Spice86 stopped on something it does not support, or the checker has a bug: the trace tells which.
+            error.WriteLine(exception);
             return 1;
         }
     }

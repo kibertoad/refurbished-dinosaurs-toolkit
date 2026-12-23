@@ -3,6 +3,9 @@ namespace RefurbishedDinosaurs.LiftChecker;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
+using Spice86.Core.Emulator.Devices.Input.Keyboard;
+using Spice86.Shared.Emulator.Mouse;
+
 /// <summary>One executable the lift covers, read from a JSON file the restoration keeps.</summary>
 internal sealed class LiftConfig {
     /// <summary>The build ID, such as BLD-CD-DE-1.0.</summary>
@@ -53,8 +56,14 @@ internal sealed class LiftConfig {
 
     public static LiftConfig Load(string path) {
         string text = File.ReadAllText(path);
-        return JsonSerializer.Deserialize<LiftConfig>(text, Json.Options)
+        LiftConfig config = JsonSerializer.Deserialize<LiftConfig>(text, Json.Options)
             ?? throw new InvalidDataException($"{path} is empty");
+        foreach (InputStep step in config.Input) {
+            if (step.Problem is { } problem) {
+                throw new InvalidDataException($"{path}: the input step at cycle {step.Cycle} {problem}");
+            }
+        }
+        return config;
     }
 
     public ushort InventorySegment => Convert.ToUInt16(InventoryLoadSegment, 16);
@@ -101,6 +110,24 @@ internal sealed class InputStep {
 
     /// <summary>A name for a frame saved at this cycle (record --frames only).</summary>
     public string? Frame { get; init; }
+
+    /// <summary>What is wrong with the step, or null. Checked before a run, which would only fail at the step's cycle.</summary>
+    [JsonIgnore]
+    public string? Problem {
+        get {
+            int events = (Key is null ? 0 : 1) + (MouseMove is null ? 0 : 1) + (MouseButton is null ? 0 : 1);
+            if (events > 1 || (events == 0 && Frame is null)) {
+                return "must have one of key, mouseMove and mouseButton, or a frame";
+            }
+            if (Key is not null && !Enum.TryParse(Key, ignoreCase: true, out PcKeyboardKey _)) {
+                return $"has the key '{Key}', which is no PcKeyboardKey name";
+            }
+            if (MouseButton is not null && !Enum.TryParse(MouseButton, ignoreCase: true, out MouseButton _)) {
+                return $"has the mouse button '{MouseButton}', which is not Left, Right or Middle";
+            }
+            return MouseMove is null or { Length: 2 } ? null : "has a mouseMove without exactly an x and a y";
+        }
+    }
 }
 
 internal static class Json {

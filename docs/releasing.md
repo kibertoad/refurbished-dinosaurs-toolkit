@@ -134,4 +134,4 @@ scientific-method-dotnet tag series remains the shared version source.
 The lift checker's jobs are in the same workflow, so the same policy covers
 `RefurbishedDinosaurs.LiftChecker`. They check out Spice86 at the commit
 `packages/lift-checker/Spice86.props` pins, build and test against it, and push the tool package,
-which carries Spice86's assemblies ([ADR 0053](decisions/0053-lift-checker-bundles-pinned-spice86.md)).
+which carries Spice86's assemblies ([ADR 0056](decisions/0056-lift-checker-bundles-pinned-spice86.md)).

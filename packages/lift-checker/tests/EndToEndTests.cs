@@ -127,6 +127,172 @@ public sealed class EndToEndTests(RecordedProgram recorded) : IClassFixture<Reco
     }
 
     [Fact]
+    public void CheckFollowsCodeThatRunsOnIntoAFunctionAndCodePatchedBetweenCases() {
+        using SyntheticProgram program = new(SyntheticProgram.TransfersCode, SyntheticProgram.TransfersRows);
+        Assert.Equal(0, program.Run("record").Exit);
+        (int exit, _, string error) = program.Run("check");
+        Assert.Equal("", error);
+        Assert.Equal(0, exit);
+        Assert.All(SyntheticProgram.ReadTsv(Path.Join(program.Reports, "cases.tsv")), row => {
+            Assert.Equal((row["function"], row["case"], "", "agree"), (row["function"], row["case"], row["first difference"], row["result"]));
+            Assert.Equal("as recorded", row["replay"]);
+        });
+        Dictionary<string, string> cases = SyntheticProgram.ReadTsv(Path.Join(program.Reports, "functions.tsv")).ToDictionary(row => row["start"], row => row["cases"]);
+        Assert.Equal(["1", "2", "2", "2"], [cases["1000:0024"], cases["1000:0027"], cases["1000:0030"], cases["1000:0034"]]);
+    }
+
+    [Fact]
+    public void CheckFollowsTheTransfersTheGeneratorPrintsInTheirOwnForm() {
+        using SyntheticProgram program = new(SyntheticProgram.DetoursCode, SyntheticProgram.DetoursRows);
+        Assert.Equal(0, program.Run("record").Exit);
+        (int exit, _, string error) = program.Run("check");
+        Assert.Equal("", error);
+        Assert.Equal(0, exit);
+        List<Dictionary<string, string>> functions = SyntheticProgram.ReadTsv(Path.Join(program.Reports, "functions.tsv"));
+        Assert.All(functions, function => {
+            Assert.Equal((function["start"], ""), (function["start"], function["first difference"]));
+            Assert.NotEqual("0", function["cases"]);
+            Assert.Equal(function["cases"], function["agree"]);
+        });
+    }
+
+    [Fact]
+    public void CheckRefusesAFunctionTheInventoryDoesNotHave() {
+        using SyntheticProgram copy = _program.CopyTo();
+        (int exit, _, string error) = copy.Run("check", "--function", "1000:0015");
+        Assert.Equal(1, exit);
+        Assert.Contains("1000:0015 is not the start of a function", error);
+        Assert.False(File.Exists(Path.Join(copy.Reports, "functions.partial.tsv")));
+    }
+
+    [Fact]
+    public void InventoryRefusesARowTheLastCheckDidNotSee() {
+        using SyntheticProgram copy = _program.CopyTo();
+        File.AppendAllText(copy.InventoryPath, "1000:0040\t2\tadded_later\t\t\tnone\t\n");
+        string inventory = File.ReadAllText(copy.InventoryPath);
+        (int exit, _, string error) = copy.Run("inventory");
+        Assert.Equal(1, exit);
+        Assert.Contains("has no row for 1000:0040", error);
+        Assert.Equal(inventory, File.ReadAllText(copy.InventoryPath));
+    }
+
+    [Fact]
+    public void AnInventoryAddressThatIsNotHexFailsTheCommand() {
+        using SyntheticProgram program = new(SyntheticProgram.Code, "1000:00G4\t18\tdouble_it\t\t\tnone\t\n");
+        (int exit, _, string error) = program.Run("record");
+        Assert.Equal(1, exit);
+        Assert.NotEqual("", error);
+    }
+
+    [Fact]
+    public void CheckAndInventoryRefuseTheFilesOfAnotherBuild() {
+        using SyntheticProgram copy = _program.CopyTo();
+        copy.WriteConfig(Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(copy.Executable)), build: "BLD-OTHER-1.0");
+        CopyBuild(copy, "BLD-TEST-1.0", "BLD-OTHER-1.0");
+        (int check, _, string checkError) = copy.Run("check");
+        Assert.Equal(1, check);
+        Assert.Contains("is about BLD-TEST-1.0", checkError);
+        (int inventory, _, string inventoryError) = copy.Run("inventory");
+        Assert.Equal(1, inventory);
+        Assert.Contains("is about BLD-TEST-1.0", inventoryError);
+    }
+
+    private static void CopyBuild(SyntheticProgram program, string from, string to) {
+        string target = Path.Join(program.Repository, "coverage", to);
+        Directory.CreateDirectory(target);
+        foreach (string file in Directory.GetFiles(Path.Join(program.Repository, "coverage", from))) {
+            File.Copy(file, Path.Join(target, Path.GetFileName(file)));
+        }
+    }
+
+    [Fact]
+    public void RecordRefusesAnInputStepItCannotPlayBeforeItDeletesTheLastRecord() {
+        using SyntheticProgram copy = _program.CopyTo();
+        copy.WriteConfig(Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(copy.Executable)), input: [new { cycle = 1000, key = "Entr", pressed = true }]);
+        (int exit, _, string error) = copy.Run("record");
+        Assert.Equal(1, exit);
+        Assert.Contains("the input step at cycle 1000 has the key 'Entr'", error);
+        Assert.True(Directory.Exists(Path.Join(copy.GameDir, "lift", "cases", "PROG.EXE", "1000_0014", "0")));
+    }
+
+    [Fact]
+    public void RecordCopiesTheDriveAgainAfterAnInstallationWithAnotherProgram() {
+        using SyntheticProgram copy = _program.CopyTo();
+        Directory.Delete(copy.Work, recursive: true);
+        string program = Path.Join(copy.Installed, "PROG.EXE");
+        File.WriteAllBytes(program, [.. copy.Executable, 0]);
+        Assert.Equal(1, copy.Run("record").Exit);
+        File.WriteAllBytes(program, copy.Executable);
+        Assert.Equal(0, copy.Run("record").Exit);
+    }
+
+    [Fact]
+    public void RecordStartsFromANewCopyOfTheDrive() {
+        using SyntheticProgram copy = _program.CopyTo();
+        string left = Path.Join(copy.Work, "c", "SAVED.DAT");
+        File.WriteAllText(left, "written by the last run");
+        Assert.Equal(0, copy.Run("record").Exit);
+        Assert.False(File.Exists(left));
+    }
+
+    [Fact]
+    public void RecordFailsWhenTheDumpHasNoGeneratedProject() {
+        using SyntheticProgram copy = _program.CopyTo();
+        string dump = Path.Join(copy.Root, "empty-dump");
+        Directory.CreateDirectory(dump);
+        Recorder recorder = new(LiftConfig.Load(copy.ConfigPath), LiftPaths.Create(copy.Repository, copy.GameDir), null);
+        Assert.Contains("no generated project", Assert.Throws<InvalidDataException>(() => recorder.CopyGeneratedProject(dump)).Message);
+    }
+
+    [Fact]
+    public void AFileThatCannotBeOpenedAgainLeavesTheOthersPutBack() {
+        using SyntheticProgram copy = _program.CopyTo();
+        using EmulatorSession session = EmulatorSession.Create(LiftConfig.Load(copy.ConfigPath),
+            Path.Join(copy.Work, "check-c"), Path.Join(copy.Work, "files-dump"));
+        Spice86.Core.Emulator.OperatingSystem.DosFileManager manager = session.Machine.Dos.FileManager;
+        string name = @"C:\GAME\PROG.EXE";
+        string? problem = DosFiles.Apply(manager, [new OpenFile(6, @"C:\MISSING.DAT", false, 0), new OpenFile(7, name, false, 9)]);
+        Assert.Equal("handle 6 could not be opened again", problem);
+        Assert.Equal(9, manager.OpenFiles[7]!.Position);
+    }
+
+    [Fact]
+    public void CheckReplacesADriveWithAReadOnlyFile() {
+        using SyntheticProgram copy = _program.CopyTo();
+        string file = Path.Join(copy.Work, "check-c", "SAVED.DAT");
+        File.WriteAllText(file, "written by the program");
+        File.SetAttributes(file, FileAttributes.ReadOnly);
+        (int exit, _, string error) = copy.Run("check", "--function", SyntheticProgram.FunctionStart);
+        Assert.Equal("", error);
+        Assert.Equal(0, exit);
+        Assert.False(File.Exists(file));
+    }
+
+    [Fact]
+    public void RecordFailsWhenSpice86CannotStartTheProgram() {
+        using SyntheticProgram copy = _program.CopyTo();
+        // More memory than DOS has.
+        byte[] image = [.. copy.Executable];
+        image[0x0A] = 0x00;
+        image[0x0B] = 0xF0;
+        File.WriteAllBytes(Path.Join(copy.Installed, "PROG.EXE"), image);
+        copy.WriteConfig(Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(image)));
+        Directory.Delete(copy.Work, recursive: true);
+        (int exit, _, string error) = copy.Run("record");
+        Assert.Equal(1, exit);
+        Assert.Contains("could not start", error);
+    }
+
+    [Fact]
+    public void InventoryLeavesTheStatesAloneWhenTheProvenanceFileIsMissing() {
+        using SyntheticProgram copy = _program.CopyTo();
+        File.Delete(copy.ProvenancePath);
+        string inventory = File.ReadAllText(copy.InventoryPath);
+        Assert.Equal(1, copy.Run("inventory").Exit);
+        Assert.Equal(inventory, File.ReadAllText(copy.InventoryPath));
+    }
+
+    [Fact]
     public void CheckWithOneFunctionWritesPartialReportsAndTraces() {
         using SyntheticProgram copy = _program.CopyTo();
         (int exit, _, _) = copy.Run("check", "--function", SyntheticProgram.FunctionStart);

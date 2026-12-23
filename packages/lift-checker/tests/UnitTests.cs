@@ -22,6 +22,8 @@ public sealed class ProgramTests {
     [InlineData("replace")]
     [InlineData("check", "--config")]
     [InlineData("check", "stray")]
+    [InlineData("check", "--functoin", "1000:0014")]
+    [InlineData("inventory", "--work", "run")]
     public void AnUnknownCommandOrAMalformedOptionIsAUsageError(params string[] args) {
         (int exit, _, string error) = Run(args);
         Assert.Equal(2, exit);
@@ -67,7 +69,7 @@ public sealed class InventoryTests {
         Inventory inventory = Inventory.Load(Write(Inventory.Header + "\n1000:0010\t6\tone\t\t\tnone\t\n1000:0020\t8\ttwo\t\t1000:0020..1000:0024 1000:FFFC..1000:0000\tlifted\t\n"));
         Assert.Equal([(0x1000, 0x10, 0x16)], inventory.Rows[0].BodyRanges);
         // A range that ends at the end of its segment ends at 0x10000.
-        Assert.Equal([(0x1000, 0x20, 0x24), (0x1000, 0xFFFC, 0)], inventory.Rows[1].BodyRanges);
+        Assert.Equal([(0x1000, 0x20, 0x24), (0x1000, 0xFFFC, 0x10000)], inventory.Rows[1].BodyRanges);
     }
 
     [Fact]
@@ -142,6 +144,19 @@ public sealed class ComparisonTests {
     }
 
     [Fact]
+    public void CutLogsCompareUpToTheLastOtherEventBothKept() {
+        // The original made a frame-region write the lifted copy did not, so its log was cut one event earlier.
+        (List<string> original, List<string> lifted) = Comparison.CommonKeptEvents(
+            ["W 200FC=AA", "INT 21", "W 00500=01"], ["INT 21", "W 00500=01", "INT 10"]);
+        Assert.Equal(["W 200FC=AA", "INT 21"], original);
+        Assert.Equal(["INT 21"], lifted);
+        Comparison comparison = new(Entry, lowestStack: 0xFC);
+        comparison.CompareEvents(original, lifted);
+        Assert.Null(comparison.Difference);
+        Assert.Single(comparison.Notes);
+    }
+
+    [Fact]
     public void MemoryAtTheEndDiffersOutsideTheFrameOrOnlyInsideIt() {
         byte[] original = new byte[0x30000];
         byte[] lifted = new byte[0x30000];
@@ -173,7 +188,6 @@ public sealed class InventoryUpdateTests {
 
     [Fact]
     public void AFunctionWithoutAGeneratedMethodIsNone() {
-        Assert.Equal("none", InventoryUpdate.Decide(null).State);
         Assert.Equal("none", InventoryUpdate.Decide(Report(method: "")).State);
     }
 

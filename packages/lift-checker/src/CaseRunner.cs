@@ -2,7 +2,9 @@ namespace RefurbishedDinosaurs.LiftChecker;
 
 using Spice86.Core.Emulator.CPU;
 using Spice86.Core.Emulator.CPU.CfgCpu;
+using Spice86.Core.Emulator.CPU.CfgCpu.Linker;
 using Spice86.Core.Emulator.CPU.CfgCpu.ParsedInstruction;
+using Spice86.Core.Emulator.CPU.CfgCpu.ParsedInstruction.SelfModifying;
 using Spice86.Core.Emulator.CPU.InterruptDelivery;
 using Spice86.Core.Emulator.Devices.ExternalInput;
 using Spice86.Core.Emulator.InterruptHandlers;
@@ -40,11 +42,11 @@ internal sealed class CopyResult {
     /// <summary>How many events the copy logged, kept or not.</summary>
     public long EventCount { get; set; }
 
-    /// <summary>A hash of the events after the kept ones other than memory writes, in order.</summary>
-    public ulong TailHash { get; set; } = 14695981039346656037UL;
+    /// <summary>A hash of the whole copy's events other than memory writes, in order.</summary>
+    public ulong OtherHash { get; set; } = 14695981039346656037UL;
 
-    /// <summary>How many events other than memory writes came after the kept ones.</summary>
-    public long TailOtherEvents { get; set; }
+    /// <summary>How many events other than memory writes the whole copy logged, kept or not.</summary>
+    public long OtherEvents { get; set; }
 
     /// <summary>
     /// The memory writes of the whole copy that fell outside the frame region as the copy had
@@ -66,14 +68,13 @@ internal sealed class CopyResult {
         EventCount++;
         if (Events.Count < KeptEvents) {
             Events.Add(text);
-            return;
         }
         if (!text.StartsWith("W ", StringComparison.Ordinal)) {
-            TailOtherEvents++;
+            OtherEvents++;
             foreach (char c in text) {
-                TailHash = (TailHash ^ c) * 1099511628211UL;
+                OtherHash = (OtherHash ^ c) * 1099511628211UL;
             }
-            TailHash = (TailHash ^ 0x0A) * 1099511628211UL;
+            OtherHash = (OtherHash ^ 0x0A) * 1099511628211UL;
         }
     }
     public HashSet<(ushort Offset, bool Taken)> Branches { get; } = [];
@@ -121,6 +122,7 @@ public sealed class CaseRunner : IServiceCallObserver {
     private CopyResult _result = new();
     private (ushort Segment, ushort Offset) _target;
     private int _generatedDepth;
+    private bool _enterVariant;
     private int _originalDepth;
     private int _interruptDispatch;
     private readonly Stack<bool> _dispatchIsOwn = new();
@@ -132,13 +134,21 @@ public sealed class CaseRunner : IServiceCallObserver {
     private readonly List<Frame> _frames = [];
     private Previous? _previous;
 
+    /// <summary>True when the function's own code has just resumed after a callee or an interrupt returned.</summary>
+    private bool _resumed;
+
     /// <summary>The run addresses at which a generated function starts.</summary>
     private readonly HashSet<uint> _functionEntries;
 
+    /// <summary>The offsets a call returns to other than the address it pushes, by that address.</summary>
+    private readonly IReadOnlyDictionary<(ushort Segment, ushort Offset), IReadOnlySet<ushort>> _redirectedReturns;
+
     private CaseData? _case;
 
-    internal CaseRunner(Machine machine, PortTap tap, long cyclesPerCopy, HashSet<uint> functionEntries) {
+    internal CaseRunner(Machine machine, PortTap tap, long cyclesPerCopy, HashSet<uint> functionEntries,
+        IReadOnlyDictionary<(ushort Segment, ushort Offset), IReadOnlySet<ushort>> redirectedReturns) {
         _functionEntries = functionEntries;
+        _redirectedReturns = redirectedReturns;
         _machine = machine;
         _state = machine.CpuState;
         _memory = machine.Memory;
@@ -189,8 +199,9 @@ public sealed class CaseRunner : IServiceCallObserver {
     }
 
     private void Start(CaseData data, byte[] ram, (ushort Segment, ushort Offset) entry, Mode mode) {
-        _memory.WriteRam(ram);
+        LoadRam(ram);
         data.Entry.Write(_state);
+        ForgetNextNode();
         if (data.Devices is { } devices) {
             _machine.RestoreDeviceState(devices);
         }
@@ -203,6 +214,7 @@ public sealed class CaseRunner : IServiceCallObserver {
         _result = new CopyResult { LowestStack = (ushort)data.Entry.Esp };
         _target = entry;
         _generatedDepth = 0;
+        _enterVariant = false;
         _originalDepth = 0;
         _interruptDispatch = 0;
         _dispatchIsOwn.Clear();
@@ -210,11 +222,41 @@ public sealed class CaseRunner : IServiceCallObserver {
         _skippedWrites.Clear();
         _frames.Clear();
         _previous = null;
+        _resumed = false;
         _trackedCycle = -1;
         _startCycle = _state.Cycles;
         _cycleLimit = _state.Cycles + _cyclesPerCopy;
         _tap.StartReplay(data.PortReads);
         _mode = mode;
+    }
+
+    /// <summary>
+    /// Puts a case's memory in the machine. Spice86 keeps the instructions it has parsed and drops one
+    /// only when a write it monitors changes its bytes, and <c>WriteRam</c> is not monitored. So the
+    /// bytes that change are first written through the monitored path; otherwise code that another
+    /// case or the previous copy had at the same address would run in place of this case's. Video
+    /// memory holds no code, and above 1 MiB the monitored path depends on the A20 line, so both are
+    /// left to <c>WriteRam</c>.
+    /// </summary>
+    internal void LoadRam(byte[] ram) {
+        byte[] current = _memory.ReadRam((uint)Math.Min(ram.Length, 0x100000));
+        for (int address = 0; address < current.Length; address++) {
+            if (current[address] != ram[address] && address is < 0xA0000 or >= 0xC0000) {
+                _memory.UInt8[(uint)address] = ram[address];
+            }
+        }
+        _memory.WriteRam(ram);
+    }
+
+    /// <summary>
+    /// Makes the CPU parse the instruction at CS:IP next. After CS:IP is set by hand it would otherwise
+    /// go by the instruction that followed the last one it ran: report that one to the breakpoints
+    /// first, or fail when its bytes have changed.
+    /// </summary>
+    private void ForgetNextNode() {
+        ExecutionContext context = _cpu.ExecutionContextManager.CurrentExecutionContext;
+        context.LastExecuted = null;
+        context.NodeToExecuteNextAccordingToGraph = null;
     }
 
     private CopyResult Finish() {
@@ -332,7 +374,7 @@ public sealed class CaseRunner : IServiceCallObserver {
 
     /// <summary>
     /// Spice86 counts a whole REP string instruction as one cycle, so a copy that fills video memory
-    /// while it waits for a timer tick the masked IRQs never deliver can write billions of bytes
+    /// while it waits for a timer tick the delivery hold keeps back can write billions of bytes
     /// under the cycle limit. This ends it.
     /// </summary>
     private const long MaximumEvents = 50_000_000;
@@ -344,8 +386,10 @@ public sealed class CaseRunner : IServiceCallObserver {
             throw new CopyFailedException($"no return within {_cyclesPerCopy} cycles");
         }
         NoteStack();
-        if (_mode == Mode.Original && _state.Cycles != _trackedCycle) {
-                // The CPU can report the same instruction twice before running it (the first one after
+        // A selector picks the version of a changed instruction that memory holds. The CPU reports it at
+        // the instruction's address, and then the instruction itself.
+        if (_mode == Mode.Original && _state.Cycles != _trackedCycle && _cpu.ExecutionContextManager.ExecutingNode is not SelectorNode) {
+            // The CPU can report the same instruction twice before running it (the first one after
             // CS:IP was set by hand); follow each instruction once.
             _trackedCycle = _state.Cycles;
             TrackOriginal(_state.CS, _state.IP);
@@ -359,10 +403,11 @@ public sealed class CaseRunner : IServiceCallObserver {
     private void TrackOriginal(ushort cs, ushort ip) {
         while (_frames.Count > 0) {
             Frame frame = _frames[^1];
-            if (cs != frame.ReturnCs || ip != frame.ReturnIp || StackPhysical <= frame.Stack) {
+            if (!IsReturnTo(frame.ReturnCs, frame.ReturnIp) || StackPhysical <= frame.Stack) {
                 break;
             }
             _frames.RemoveAt(_frames.Count - 1);
+            _resumed = true;
             if (frame.Interrupt) {
                 _skippedWrites.RemoveAt(_skippedWrites.Count - 1);
             }
@@ -371,6 +416,8 @@ public sealed class CaseRunner : IServiceCallObserver {
             _previous = null;
             return;
         }
+        bool resumed = _resumed;
+        _resumed = false;
         if (_previous is { } previous) {
             bool fellThrough = cs == previous.NextCs && ip == previous.NextIp;
             if (previous.Class == InstructionClass.ConditionalBranch && previous.Segment == _target.Segment) {
@@ -383,7 +430,7 @@ public sealed class CaseRunner : IServiceCallObserver {
                 return;
             }
         }
-        if (_previous is not null && _functionEntries.Contains((uint)(cs * 16 + ip))
+        if ((_previous is not null || resumed) && _functionEntries.Contains((uint)(cs * 16 + ip))
             && (cs != _target.Segment || ip != _target.Offset)) {
             // The function's own code went on into another function without a call, which the
             // generated code does as a jump to that function's method. The rest of the case is that
@@ -408,6 +455,14 @@ public sealed class CaseRunner : IServiceCallObserver {
         }
         _previous = new Previous(cs, ip, kind, cs, next);
     }
+
+    /// <summary>
+    /// Whether CS:IP is where a call that pushed this return address goes on: that address, or one the
+    /// record saw the call return to instead.
+    /// </summary>
+    private bool IsReturnTo(ushort returnCs, ushort returnIp) =>
+        _state.CS == returnCs && (_state.IP == returnIp
+            || (_redirectedReturns.TryGetValue((returnCs, returnIp), out IReadOnlySet<ushort>? offsets) && offsets.Contains(_state.IP)));
 
     private void LogCall(ushort cs, ushort ip) => LogTransfer("CALL", cs, ip);
 
@@ -496,13 +551,21 @@ public sealed class CaseRunner : IServiceCallObserver {
 
     /// <summary>True when the generated method at this address is the one under check and runs as generated code.</summary>
     public bool EnterGenerated(ushort segment, ushort offset) {
-        if (_mode == Mode.Lifted && _generatedDepth == 0 && _originalDepth == 0
+        bool variant = _enterVariant;
+        _enterVariant = false;
+        if (_mode == Mode.Lifted && (_generatedDepth == 0 || variant) && _originalDepth == 0
             && segment == _target.Segment && offset == _target.Offset) {
             _generatedDepth++;
             return true;
         }
         return false;
     }
+
+    /// <summary>
+    /// The generated method under check goes on in the method of the version of its code that memory
+    /// holds, which runs as generated code too.
+    /// </summary>
+    public void EnterVariant() => _enterVariant = true;
 
     /// <summary>The generated method that <see cref="EnterGenerated"/> let run has returned.</summary>
     public void LeaveGenerated() => _generatedDepth--;
@@ -515,6 +578,7 @@ public sealed class CaseRunner : IServiceCallObserver {
     public void RunOriginal(ushort segment, ushort offset) {
         _state.CS = segment;
         _state.IP = offset;
+        ForgetNextNode();
         if (_interruptDispatch == 0 && _originalDepth == 0) {
             LogCall(segment, offset);
         }
@@ -524,7 +588,7 @@ public sealed class CaseRunner : IServiceCallObserver {
         _originalDepth++;
         try {
             while (!(StackPhysical > stack
-                     && ((_state.CS == segment && _state.IP == returnIp) || (_state.CS == returnCs && _state.IP == returnIp)))) {
+                     && (IsReturnTo(segment, returnIp) || IsReturnTo(returnCs, returnIp)))) {
                 _cpu.ExecuteNext();
                 if (!_state.IsRunning) {
                     throw new CopyFailedException("the machine stopped");
@@ -545,6 +609,7 @@ public sealed class CaseRunner : IServiceCallObserver {
         }
         _state.CS = segment;
         _state.IP = offset;
+        ForgetNextNode();
         LogTransfer("JMP", segment, offset);
         _originalDepth++;
         try {
@@ -575,8 +640,12 @@ internal static class DosFiles {
         return files;
     }
 
-    /// <summary>Makes DOS's open files the recorded ones; returns a problem, or null.</summary>
+    /// <summary>
+    /// Makes DOS's open files the recorded ones; returns the first problem, or null. A file that
+    /// cannot be opened again leaves the others put back.
+    /// </summary>
     public static string? Apply(DosFileManager manager, List<OpenFile> recorded) {
+        string? problem = null;
         for (int handle = 0; handle < manager.OpenFiles.Length; handle++) {
             if (manager.OpenFiles[handle] is DosFile file
                 && !recorded.Any(open => open.Handle == handle && open.Name == file.Name)) {
@@ -589,11 +658,13 @@ internal static class DosFiles {
                 continue;
             }
             if (manager.OpenFiles[open.Handle] is not null) {
-                return $"handle {open.Handle} is taken by a device";
+                problem ??= $"handle {open.Handle} is taken by a device";
+                continue;
             }
             DosFileOperationResult result = manager.OpenFileOrDevice(open.Name, open.Writable ? FileAccessMode.ReadWrite : FileAccessMode.ReadOnly);
             if (result.IsError || result.Value is not uint opened) {
-                return $"handle {open.Handle} could not be opened again";
+                problem ??= $"handle {open.Handle} could not be opened again";
+                continue;
             }
             if (opened != open.Handle) {
                 manager.ForceDuplicateFileHandle((ushort)opened, (ushort)open.Handle);
@@ -603,6 +674,6 @@ internal static class DosFiles {
                 reopened.Position = open.Position;
             }
         }
-        return null;
+        return problem;
     }
 }

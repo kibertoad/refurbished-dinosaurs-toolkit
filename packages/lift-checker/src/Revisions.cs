@@ -17,8 +17,8 @@ internal static class Revisions {
     public static string Spice86 { get; } = Metadata("Spice86Repository") + "@" + Metadata("Spice86Commit");
 
     /// <summary>Writes the generator's revision beside the generated code that <c>record</c> copied.</summary>
-    public static void WriteGenerated(string generatedDirectory) {
-        GeneratedProvenance provenance = new() { Generator = Spice86, Recorder = Checker };
+    public static void WriteGenerated(string generatedDirectory, LiftConfig config) {
+        GeneratedProvenance provenance = new() { Generator = Spice86, Recorder = Checker, Build = config.Build, Sha256 = config.Sha256 };
         File.WriteAllText(Path.Join(generatedDirectory, GeneratedProvenanceFile), JsonSerializer.Serialize(provenance, Json.Options));
     }
 
@@ -47,4 +47,21 @@ internal sealed class GeneratedProvenance {
 
     /// <summary>The checker that ran the record.</summary>
     public required string Recorder { get; init; }
+
+    /// <summary>The build ID of the config the program was recorded with.</summary>
+    public required string Build { get; init; }
+
+    /// <summary>The SHA-256 of the recorded program.</summary>
+    public required string Sha256 { get; init; }
+
+    /// <summary>
+    /// Refuses files of another program: the folders in GAME_DIR/lift are named after the inventory
+    /// file, which two builds of a game can share.
+    /// </summary>
+    public static void RequireSameProgram(string path, string build, string sha256, LiftConfig config, string command) {
+        if (build != config.Build || sha256 != config.Sha256) {
+            throw new InvalidDataException(
+                $"{path} is about {build} with SHA-256 {sha256}, not the config's {config.Build} with {config.Sha256}: run {command} again with this config");
+        }
+    }
 }

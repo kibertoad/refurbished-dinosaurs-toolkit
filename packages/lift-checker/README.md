@@ -32,7 +32,7 @@ hardware interrupt delivery. The package is built against Spice86 from source at
 `Spice86.props` pins and carries Spice86's assemblies, with Spice86's licence and notice in
 `licenses/Spice86/`. `dinorefurb-lift version` prints that commit. The record, the generated code
 and the check all come from the bundled Spice86, so a restoration needs no Spice86 of its own for
-the checker. [ADR 0053](https://github.com/kibertoad/refurbished-dinosaurs-toolkit/blob/main/docs/decisions/0053-lift-checker-bundles-pinned-spice86.md)
+the checker. [ADR 0056](https://github.com/kibertoad/refurbished-dinosaurs-toolkit/blob/main/docs/decisions/0056-lift-checker-bundles-pinned-spice86.md)
 records the decision.
 
 ## Commands
@@ -56,11 +56,12 @@ C: as the config says.
 
 Exit codes: 0 when the command finished, 1 when it failed (a missing or malformed file, an
 executable whose SHA-256 is not the config's, generated code that is not at the `AsmExact` level or does
-not compile), 2 for a usage error.
+not compile, a program Spice86 could not start or run on), 2 for a usage error.
 
 ### record
 
-`record` makes the run's C: folder in `--work` as the config says, starts the program in Spice86
+`record` checks the input script, makes a new copy of the run's C: folder, `--work/c`, as the
+config says, in place of the one an earlier record left, and starts the program in Spice86
 with no window, no debugger servers, no sound output and Spice86's cycle clock
 (`--InstructionTimeScale`, `--ClockStartTime`, `--RenderingMode Sync`), and plays the config's
 input script, each key and mouse event at a fixed cycle through Spice86's input hub. It puts an
@@ -86,7 +87,10 @@ code that is not at the `AsmExact` level. The lift states are therefore about th
 `spice86Arguments`. When the run ends at `stopAfterCycles`, Spice86 writes its dump to
 `--work/dump`, and the generated C# in it is copied to `GAME_DIR/lift/generated/<file>/`, so the
 cases and the generated code come from the same run. Beside the code, `lift-provenance.json` names
-the Spice86 that generated it and the checker that recorded it.
+the Spice86 that generated it, the checker that recorded it, and the build and SHA-256 of the
+program. Two builds whose configs name the same `inventoryFile` share these folders, so `check` and
+`inventory` refuse files that another build's record or check left there. `record` deletes the last record's
+cases and generated code before the run, and fails when Spice86 generated no code from it.
 
 `--frames` saves a BMP of the screen at each input step that names a frame, and at the end.
 
@@ -128,7 +132,9 @@ binds none, the registers and flags), every other interrupt it raises (vector), 
 makes, and every jump into another function's code (target and all registers and flags there).
 Where the generated code jumps to another function's method (`return other();`), that function
 runs as the original's code until the case returns, and the original's copy stops following its
-own branches at the same point.
+own branches at the same point. A CPU fault, such as a divide error, is such a jump into the
+program's handler. A call that the record saw return elsewhere than to the address it pushed, as
+when the callee skips inline data after the call, ends at either address in both copies.
 
 The comparison follows the generated-code checker design in Spice86
 (`doc/generatedCodeChecker.md` on kibertoad/Spice86#1, section 4.7):
@@ -148,9 +154,10 @@ The comparison follows the generated-code checker design in Spice86
   well. A case with notes is `agree with notes`, and the notes are in the reports. Writes at or
   above the entry stack pointer, and below the frame region (with DS = SS, the data segment's
   globals), compare in full.
-- After 200,000 events a copy only counts its other events and hashes them in order. Throughout
-  the copy it also counts the memory writes outside the frame region as the copy has reached it at
-  the time of each write. When either copy goes past 200,000 events, the two hashes, the two
+- A copy keeps its first 200,000 events. Throughout the copy it counts the events other than memory
+  writes and hashes them in order, and it also counts the memory writes outside the frame region as
+  the copy has reached it at the time of each write. When either copy goes past 200,000 events, the
+  kept events are compared up to the last other event both copies kept, and the two hashes, the two
   counts of other events, the two counts of writes outside the frame and the memory at the end are
   compared, with differences in the frame region as notes.
 - At the return the checker compares all registers and the flags CF, PF, AF, ZF, SF, TF, IF, DF
@@ -178,11 +185,11 @@ The reports go to `GAME_DIR/lift/reports/<file>/`:
 - `cases.tsv`, per case: result, event and cycle counts of both copies, the first difference, the
   notes, whether the original copy returned the registers the recording saw, and the interrupts the
   hold kept from the original's copy;
-- `summary.json`: the counts, and the `generator` (from `lift-provenance.json`), `checker` and
-  `harness` revisions.
+- `summary.json`: the counts, the `build` and `sha256` of the program, and the `generator` (from
+  `lift-provenance.json`), `checker` and `harness` revisions.
 
-`--function` checks one function, writes `functions.partial.tsv`, `cases.partial.tsv` and
-`summary.partial.json`, and writes both copies' events to `reports/<file>/trace/`.
+`--function` checks one function, whose start must be in the inventory, writes
+`functions.partial.tsv`, `cases.partial.tsv` and `summary.partial.json`, and writes both copies' events to `reports/<file>/trace/`.
 
 ### inventory
 
@@ -192,7 +199,8 @@ revisions from `summary.json` into its provenance file (`lift_generator`, `lift_
 run the original copy of one of its cases to its return; and `verified` only when every case
 agrees, every branch outcome was reached, its body has no indirect jump and decodes to its end, and
 the comparison has no gap (below). A function with no generated method is `none`, and an
-`excluded` one keeps its state. The inventory must have the seven columns
+`excluded` one keeps its state. An inventory row that the last full `check` did not see fails the
+command, which then writes nothing. The inventory must have the seven columns
 `start size name out_of_scope ranges lift lift_reason`.
 
 ## The config

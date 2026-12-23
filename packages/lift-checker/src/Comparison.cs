@@ -4,11 +4,11 @@ using System.Globalization;
 
 /// <summary>
 /// Compares the event logs of a case's two copies, with the rules of the generated-code checker
-/// design in Spice86 (doc/generatedCodeChecker.md, section 4.7) where they fit the protocol.
+/// design (doc/generatedCodeChecker.md on kibertoad/Spice86#1, section 4.7) where they fit the protocol.
 /// Every event other than a memory write is compared pairwise, in order. The memory writes between
 /// two such events form a segment, and inside a segment each address must receive the same sequence
 /// of bytes in both copies; the order of writes to different addresses is free. Nothing can observe
-/// that order inside a segment: every IRQ is masked, and each port access, interrupt, call and jump
+/// that order inside a segment: interrupt delivery is held, and each port access, interrupt, call and jump
 /// starts a new segment. The interpreter and the generated code do write equal bytes in different
 /// orders, as when a far return address is pushed offset first by one and segment first by the
 /// other.
@@ -44,6 +44,27 @@ internal sealed class Comparison {
     public List<string> Notes { get; } = [];
 
     public bool InFrame(uint address) => address >= _frameLow && address < _frameHigh;
+
+    /// <summary>
+    /// The two logs up to and including the last event other than a memory write that both hold, for
+    /// copies whose logs were cut.
+    /// </summary>
+    public static (List<string> Original, List<string> Lifted) CommonKeptEvents(List<string> original, List<string> lifted) {
+        int others = Math.Min(original.Count(IsOther), lifted.Count(IsOther));
+        return (Through(original, others), Through(lifted, others));
+
+        static bool IsOther(string text) => !text.StartsWith("W ", StringComparison.Ordinal);
+        static List<string> Through(List<string> events, int others) {
+            int end = 0;
+            for (int index = 0; others > 0; index++) {
+                if (IsOther(events[index])) {
+                    others--;
+                    end = index + 1;
+                }
+            }
+            return events.GetRange(0, end);
+        }
+    }
 
     public void CompareEvents(List<string> original, List<string> lifted) {
         int originalIndex = 0;

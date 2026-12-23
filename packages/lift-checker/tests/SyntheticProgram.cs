@@ -48,19 +48,134 @@ internal sealed class SyntheticProgram : IDisposable {
         0xEB, 0xDB,       // 37 jmp 0014
     ];
 
-    public SyntheticProgram() {
+    /// <summary>
+    /// A program whose functions reach each other without a call and change under the checker: one
+    /// calls a function and then runs on into the next function's first instruction, an INT; and one
+    /// whose first instruction the program patches between two calls of it.
+    /// </summary>
+    public static readonly byte[] TransfersCode = [
+        0x0E,                         // 00 push cs
+        0x1F,                         // 01 pop ds
+        0xE8, 0x1F, 0x00,             // 02 call 0024
+        0xE8, 0x1F, 0x00,             // 05 call 0027
+        0xE8, 0x29, 0x00,             // 08 call 0034
+        0xC6, 0x06, 0x34, 0x00, 0x48, // 0B mov byte [0034],48h: inc ax becomes dec ax
+        0xE8, 0x21, 0x00,             // 10 call 0034
+        0xEB, 0xFE,                   // 13 jmp 0013
+        0x90, 0x90, 0x90, 0x90, 0x90, // 15 never run
+        0x90, 0x90, 0x90, 0x90, 0x90, // 1A never run
+        0x90, 0x90, 0x90, 0x90, 0x90, // 1F never run
+        0xE8, 0x09, 0x00,             // 24 call 0030, then on into 0027
+        0xCD, 0x21,                   // 27 int 21h, the DOS version
+        0xE8, 0x04, 0x00,             // 29 call 0030
+        0xC3,                         // 2C ret
+        0x90, 0x90, 0x90,             // 2D never run
+        0xB4, 0x30,                   // 30 mov ah,30h
+        0xC3,                         // 32 ret
+        0x90,                         // 33 never run
+        0x40,                         // 34 inc ax, later dec ax
+        0xC3,                         // 35 ret
+    ];
+
+    /// <summary>The inventory rows of <see cref="TransfersCode"/>.</summary>
+    public const string TransfersRows =
+        "1000:0024\t3\tcalls_and_runs_on\t\t\tnone\t\n" +
+        "1000:0027\t6\tstarts_with_int\t\t\tnone\t\n" +
+        "1000:0030\t3\tsets_ah\t\t\tnone\t\n" +
+        "1000:0034\t2\tpatched\t\t\tnone\t\n";
+
+    /// <summary>
+    /// A program with the transfers the generator prints in a form of their own: two functions that
+    /// jump to each other, a call whose callee returns past inline data, an INTO that is taken, a
+    /// divide error, and an instruction inside a function that the program patches into a call.
+    /// </summary>
+    public static readonly byte[] DetoursCode = [
+        0x0E, 0x1F,                               // 00 push cs; pop ds
+        0x33, 0xDB,                               // 02 xor bx,bx
+        0x8E, 0xC3,                               // 04 mov es,bx
+        0x26, 0xC7, 0x06, 0x10, 0x00, 0x80, 0x00, // 06 mov word es:[0010],0080: the vector of INTO
+        0x26, 0x8C, 0x0E, 0x12, 0x00,             // 0D mov es:[0012],cs
+        0xB9, 0x03, 0x00,                         // 12 mov cx,3
+        0xE8, 0x28, 0x00,                         // 15 call 0040
+        0xB9, 0x02, 0x00,                         // 18 mov cx,2
+        0xE8, 0x28, 0x00,                         // 1B call 0046
+        0xE8, 0x2F, 0x00,                         // 1E call 0050
+        0xE8, 0x3C, 0x00,                         // 21 call 0060
+        0xE8, 0x49, 0x00,                         // 24 call 0070
+        0xC6, 0x06, 0x71, 0x00, 0xE8,             // 27 mov byte [0071],E8h: mov cx becomes call
+        0xE8, 0x41, 0x00,                         // 2C call 0070
+        0x26, 0xC7, 0x06, 0x00, 0x00, 0x90, 0x00, // 2F mov word es:[0000],0090: the vector of a divide error
+        0x26, 0x8C, 0x0E, 0x02, 0x00,             // 36 mov es:[0002],cs
+        0xE8, 0x46, 0x00,                         // 3B call 0084
+        0xEB, 0xFE,                               // 3E jmp 003E
+        0x49,                                     // 40 dec cx
+        0x74, 0x02,                               // 41 jz 0045
+        0xEB, 0x01,                               // 43 jmp 0046
+        0xC3,                                     // 45 ret
+        0x40,                                     // 46 inc ax
+        0xEB, 0xF7,                               // 47 jmp 0040
+        0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, // 49 never run
+        0xE8, 0x27, 0x00,                         // 50 call 007A, which returns to 0055
+        0x41, 0x42,                               // 53 inline data
+        0x40,                                     // 55 inc ax
+        0xE8, 0x1F, 0x00,                         // 56 call 0078
+        0xC3,                                     // 59 ret
+        0x90, 0x90, 0x90, 0x90, 0x90, 0x90,       // 5A never run
+        0xB0, 0x7F,                               // 60 mov al,7Fh
+        0x04, 0x01,                               // 62 add al,1
+        0xCE,                                     // 64 into
+        0xE8, 0x10, 0x00,                         // 65 call 0078
+        0xC3,                                     // 68 ret
+        0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, // 69 never run
+        0x90,                                     // 70 nop
+        0xB9, 0x04, 0x00,                         // 71 mov cx,4, later call 0078
+        0xC3,                                     // 74 ret
+        0x90, 0x90, 0x90,                         // 75 never run
+        0x40, 0xC3,                               // 78 inc ax; ret
+        0x5E, 0x46, 0x46, 0x56, 0xC3,             // 7A pop si; inc si; inc si; push si; ret
+        0x90,                                     // 7F never run
+        0xCF,                                     // 80 iret
+        0x90, 0x90, 0x90,                         // 81 never run
+        0x32, 0xC9,                               // 84 xor cl,cl
+        0xF6, 0xF1,                               // 86 div cl
+        0xE8, 0xED, 0xFF,                         // 88 call 0078
+        0xC3,                                     // 8B ret
+        0x90, 0x90, 0x90, 0x90,                   // 8C never run
+        0x55,                                     // 90 push bp
+        0x89, 0xE5,                               // 91 mov bp,sp
+        0x83, 0x46, 0x02, 0x02,                   // 93 add word [bp+2],2: past the div
+        0x5D,                                     // 97 pop bp
+        0xCF,                                     // 98 iret
+    ];
+
+    /// <summary>The inventory rows of <see cref="DetoursCode"/>.</summary>
+    public const string DetoursRows =
+        "1000:0040\t6\tcounts_down\t\t\tnone\t\n" +
+        "1000:0046\t3\tjumps_back\t\t\tnone\t\n" +
+        "1000:0050\t10\tcalls_with_inline_data\t\t\tnone\t\n" +
+        "1000:0060\t9\toverflows\t\t\tnone\t\n" +
+        "1000:0070\t5\tpatched_inside\t\t\tnone\t\n" +
+        "1000:0078\t2\tincrements\t\t\tnone\t\n" +
+        "1000:0084\t8\tdivides_by_zero\t\t\tnone\t\n";
+
+    private const string Rows =
+        $"{FunctionStart}\t18\tdouble_it\t\t\tnone\t\n" +
+        "1000:0026\t2\tnever_generated\t\t\tnone\t\n" +
+        "1000:0028\t2\tleft_out\t\t\texcluded\tkept by hand\n" +
+        $"{CallerStart}\t15\tcalls_and_jumps\t\t\tnone\t\n";
+
+    public SyntheticProgram() : this(Code, Rows) {
+    }
+
+    public SyntheticProgram(byte[] code, string inventoryRows) {
         Root = Path.Join(Path.GetTempPath(), "lift-checker-tests", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(Path.Join(GameDir, "disc", "DATA"));
         Directory.CreateDirectory(Installed);
         Directory.CreateDirectory(Path.GetDirectoryName(InventoryPath)!);
-        Executable = BuildExecutable();
+        Executable = BuildExecutable(code);
         File.WriteAllBytes(Path.Join(Installed, "PROG.EXE"), Executable);
         File.WriteAllText(InventoryPath,
-            "start\tsize\tname\tout_of_scope\tranges\tlift\tlift_reason\n" +
-            $"{FunctionStart}\t18\tdouble_it\t\t\tnone\t\n" +
-            "1000:0026\t2\tnever_generated\t\t\tnone\t\n" +
-            "1000:0028\t2\tleft_out\t\t\texcluded\tkept by hand\n" +
-            $"{CallerStart}\t15\tcalls_and_jumps\t\t\tnone\t\n");
+            "start\tsize\tname\tout_of_scope\tranges\tlift\tlift_reason\n" + inventoryRows);
         File.WriteAllText(ProvenancePath, "xxh3\t0\n");
         WriteConfig(Convert.ToHexStringLower(SHA256.HashData(Executable)));
     }
@@ -77,9 +192,10 @@ internal sealed class SyntheticProgram : IDisposable {
     public string Reports => Path.Join(GameDir, "lift", "reports", "PROG.EXE");
     public byte[] Executable { get; }
 
-    public void WriteConfig(string sha256) {
+    public void WriteConfig(string sha256, string build = "BLD-TEST-1.0", object[]? input = null) {
         var config = new {
-            build = "BLD-TEST-1.0",
+            build,
+            input = input ?? [],
             inventoryFile = "PROG.EXE",
             sha256,
             inventoryLoadSegment = "1000",
@@ -131,9 +247,9 @@ internal sealed class SyntheticProgram : IDisposable {
         }
     }
 
-    private static byte[] BuildExecutable() {
-        byte[] code = new byte[0x50];
-        Code.CopyTo(code, 0);
+    private static byte[] BuildExecutable(byte[] program) {
+        byte[] code = new byte[0xA0];
+        program.CopyTo(code, 0);
         int size = 0x20 + code.Length;
         byte[] image = new byte[size];
         using (BinaryWriter writer = new(new MemoryStream(image))) {

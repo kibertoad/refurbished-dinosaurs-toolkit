@@ -1,4 +1,4 @@
-# ADR 0053: the lift checker is a toolkit package that bundles Spice86 at a pinned commit
+# ADR 0056: the lift checker is a toolkit package that bundles Spice86 at a pinned commit
 
 Status: accepted.
 

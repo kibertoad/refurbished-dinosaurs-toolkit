@@ -30,16 +30,29 @@ internal sealed partial class GeneratedCode {
     [GeneratedRegex(@"^(?<name>.+)_(?<segment>[0-9A-F]{4})_(?<offset>[0-9A-F]{4})_(?<linear>[0-9A-F]{5})$")]
     private static partial Regex MethodName();
 
+    /// <summary>The end of the name of the field that holds a method's delegate.</summary>
+    [GeneratedRegex("Entry$")]
+    private static partial Regex EntryField();
+
     /// <summary>What the generator's header comment says in code at its Exact level.</summary>
     private const string ExactLevel = "Fidelity: Exact";
 
-    private GeneratedCode(Assembly assembly, IReadOnlyList<GeneratedFunction> functions) {
+    private GeneratedCode(Assembly assembly, IReadOnlyList<GeneratedFunction> functions,
+        IReadOnlyDictionary<(ushort Segment, ushort Offset), IReadOnlySet<ushort>> redirectedReturns) {
         Assembly = assembly;
         Functions = functions;
+        RedirectedReturns = redirectedReturns;
     }
 
     public Assembly Assembly { get; }
     public IReadOnlyList<GeneratedFunction> Functions { get; }
+
+    /// <summary>
+    /// The calls the record saw return elsewhere, as when a callee skips inline data after the call:
+    /// the return address each call pushes, and the offsets in the same segment it returned to.
+    /// </summary>
+    public IReadOnlyDictionary<(ushort Segment, ushort Offset), IReadOnlySet<ushort>> RedirectedReturns { get; }
+
     public Type OverridesType => Assembly.GetType("Spice86.Generated." + SubclassName)!;
 
     public static GeneratedCode Compile(string directory) {
@@ -47,6 +60,7 @@ internal sealed partial class GeneratedCode {
         List<GeneratedFunction> functions = [];
         List<MethodDeclarationSyntax> methods = [];
         CSharpParseOptions parseOptions = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview);
+        Dictionary<(ushort, ushort), IReadOnlySet<ushort>> redirectedReturns = [];
         bool exact = false;
         foreach (string file in Directory.GetFiles(directory, "*.cs").Order(StringComparer.Ordinal)) {
             if (Path.GetFileName(file) == "Program.cs") {
@@ -62,6 +76,7 @@ internal sealed partial class GeneratedCode {
                     && method.Modifiers.Any(SyntaxKind.VirtualKeyword)
                     && MethodName().IsMatch(method.Identifier.Text)) {
                     methods.Add(method);
+                    AddRedirectedReturns(method, redirectedReturns);
                 }
             }
         }
@@ -105,7 +120,33 @@ internal sealed partial class GeneratedCode {
         }
         image.Position = 0;
         Assembly assembly = AssemblyLoadContext.Default.LoadFromStream(image);
-        return new GeneratedCode(assembly, functions);
+        return new GeneratedCode(assembly, functions, redirectedReturns);
+    }
+
+    /// <summary>
+    /// Reads the calls of a method that the generator printed as
+    /// <c>NearCallReturnedElsewhere(cs1, 0x0053, ..., [new(cs1, 0x0055)])</c>, or the far or interrupt form.
+    /// </summary>
+    private static void AddRedirectedReturns(MethodDeclarationSyntax method, Dictionary<(ushort, ushort), IReadOnlySet<ushort>> redirectedReturns) {
+        ushort segment = ushort.Parse(MethodName().Match(method.Identifier.Text).Groups["segment"].Value, NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+        foreach (InvocationExpressionSyntax call in method.DescendantNodes().OfType<InvocationExpressionSyntax>()) {
+            if (call.Expression is not IdentifierNameSyntax name || !name.Identifier.Text.EndsWith("ReturnedElsewhere", StringComparison.Ordinal)
+                || call.ArgumentList.Arguments is not [{ Expression: { } callerSegment }, { Expression: LiteralExpressionSyntax { Token.Value: int expected } }, ..]) {
+                continue;
+            }
+            HashSet<ushort> offsets = [];
+            foreach (ImplicitObjectCreationExpressionSyntax address in call.ArgumentList.Arguments[^1].DescendantNodes().OfType<ImplicitObjectCreationExpressionSyntax>()) {
+                if (address.ArgumentList.Arguments is [{ Expression: { } returnSegment }, { Expression: LiteralExpressionSyntax { Token.Value: int offset } }]
+                    && returnSegment.IsEquivalentTo(callerSegment, topLevel: false)) {
+                    offsets.Add((ushort)offset);
+                }
+            }
+            // Two versions of a function's code can hold the same call.
+            if (redirectedReturns.TryGetValue((segment, (ushort)expected), out IReadOnlySet<ushort>? known)) {
+                offsets.UnionWith(known);
+            }
+            redirectedReturns[(segment, (ushort)expected)] = offsets;
+        }
     }
 
     private static string Override(string name, ushort segment, string parameter, string argument, string offset) => $$"""
@@ -160,12 +201,25 @@ internal sealed partial class GeneratedCode {
         namespace Spice86.Generated;
 
         using RefurbishedDinosaurs.LiftChecker;
+        using Spice86.Core.Emulator.CPU.Exceptions;
+        using Spice86.Shared.Emulator.Memory;
         using System;
 
         public partial class CfgGeneratedOverrides {
             protected Action LiftJump(ushort segment, ushort offset) {
                 LiftHost.Current.Jump(segment, offset);
                 return Returned;
+            }
+
+            protected Action LiftFault(CpuException exception, ushort faultCs, ushort faultIp) {
+                SegmentedAddress handler = Machine.InterruptVectorTable[exception.InterruptVector];
+                EnterCpuFaultHandler(faultCs, faultIp, handler);
+                return LiftJump(handler.Segment, handler.Offset);
+            }
+
+            protected Action LiftVariant(Func<Action> variant) {
+                LiftHost.Current.EnterVariant();
+                return variant();
             }
 
             public void LiftInterruptCall(ushort expectedReturnCs, ushort expectedReturnIp, byte vectorNumber) {
@@ -202,25 +256,54 @@ internal sealed partial class GeneratedCode {
         }
         """;
 
-    /// <summary>Reports each interrupt InterruptCall raises before it raises it, and turns jumps into other functions into LiftJump.</summary>
+    /// <summary>Reports each interrupt InterruptCall raises before it raises it, and turns jumps into other functions into LiftJump and into another version of the same function into LiftVariant.</summary>
     private sealed class InterruptRewriter : CSharpSyntaxRewriter {
         /// <summary>
         /// <c>return other();</c> in a generated function is a jump to another function's code. It
         /// becomes a call of LiftJump, which runs that code as the original's. A jump to a method with
         /// several entries passes the entry's offset, or 0 for its first one.
+        /// For a function whose first instruction changed during the record, the generator prints one method
+        /// per version of the code and a method that picks the one memory holds. All of them have the
+        /// function's address, and a return of one is the function's own code going on.
         /// </summary>
         public override SyntaxNode? VisitReturnStatement(ReturnStatementSyntax node) {
             if (node.Expression is InvocationExpressionSyntax { Expression: IdentifierNameSyntax target, ArgumentList.Arguments: { Count: <= 1 } arguments }
                 && MethodName().Match(target.Identifier.Text) is { Success: true } match) {
-                string offset = arguments is [{ Expression: LiteralExpressionSyntax { Token.Value: int and not 0 and int entry } }]
-                    ? $"{entry:X4}"
-                    : match.Groups["offset"].Value;
-                ExpressionSyntax jump = SyntaxFactory.ParseExpression(
-                    $"LiftJump(0x{match.Groups["segment"].Value}, 0x{offset})");
+                bool variant = node.FirstAncestorOrSelf<MethodDeclarationSyntax>() is { } method
+                    && target.Identifier.Text != method.Identifier.Text
+                    && MethodName().Match(method.Identifier.Text) is { Success: true } own
+                    && own.Groups["segment"].Value == match.Groups["segment"].Value
+                    && own.Groups["offset"].Value == EntryOffset(match, arguments.FirstOrDefault());
+                ExpressionSyntax jump = variant
+                    ? SyntaxFactory.ParseExpression($"LiftVariant(() => {node.Expression})")
+                    : LiftJump(match, arguments.FirstOrDefault());
                 return node.WithExpression(jump.WithTriviaFrom(node.Expression));
             }
             return base.VisitReturnStatement(node);
         }
+
+        /// <summary>
+        /// <c>if (JumpDispatcher.Jump(otherEntry, 0x0000)) { ... }</c> is the form the generator prints for a
+        /// jump between functions that jump to each other. It is a jump to another function's code too.
+        /// </summary>
+        public override SyntaxNode? VisitIfStatement(IfStatementSyntax node) {
+            if (node.Condition is InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax {
+                    Expression: IdentifierNameSyntax { Identifier.Text: "JumpDispatcher" }, Name.Identifier.Text: "Jump" },
+                    ArgumentList.Arguments: [{ Expression: IdentifierNameSyntax target }, var entry] }
+                && MethodName().Match(EntryField().Replace(target.Identifier.Text, "")) is { Success: true } match) {
+                return SyntaxFactory.ReturnStatement(LiftJump(match, entry).WithLeadingTrivia(SyntaxFactory.Space)).WithTriviaFrom(node);
+            }
+            return base.VisitIfStatement(node);
+        }
+
+        private static ExpressionSyntax LiftJump(Match target, ArgumentSyntax? entry) =>
+            SyntaxFactory.ParseExpression($"LiftJump(0x{target.Groups["segment"].Value}, 0x{EntryOffset(target, entry)})");
+
+        /// <summary>The offset a jump enters a method at: the literal it passes, or the method's own for none or 0.</summary>
+        private static string EntryOffset(Match target, ArgumentSyntax? entry) =>
+            entry?.Expression is LiteralExpressionSyntax { Token.Value: int and not 0 and int offset }
+                ? offset.ToString("X4", CultureInfo.InvariantCulture)
+                : target.Groups["offset"].Value;
 
         public override SyntaxNode? VisitInvocationExpression(InvocationExpressionSyntax node) {
             InvocationExpressionSyntax visited = (InvocationExpressionSyntax)base.VisitInvocationExpression(node)!;
@@ -231,6 +314,12 @@ internal sealed partial class GeneratedCode {
                 // shows up as a call of the handler.
                 string name = ((IdentifierNameSyntax)visited.Expression).Identifier.Text;
                 return visited.WithExpression(SyntaxFactory.IdentifierName("Lift" + name));
+            }
+            if (visited.Expression is IdentifierNameSyntax { Identifier.Text: "DispatchCpuFault" }) {
+                // A fault leaves the function for the handler, and the generator prints the code the
+                // handler goes back to as another function: a jump, as the original's copy logs it.
+                return visited.WithExpression(SyntaxFactory.IdentifierName("LiftFault"))
+                    .WithArgumentList(SyntaxFactory.ArgumentList(SyntaxFactory.SeparatedList(visited.ArgumentList.Arguments.Take(3))));
             }
             return visited;
         }

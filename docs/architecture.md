@@ -188,7 +188,7 @@ The lift checker for real-mode DOS programs that Spice86 runs and lifts, as a .N
   inventory and its provenance file.
 - Builds Spice86 from source at the commit `Spice86.props` pins and carries its assemblies, since
   no nuget.org release of Spice86 has the features the checker uses
-  ([ADR 0053](decisions/0053-lift-checker-bundles-pinned-spice86.md)).
+  ([ADR 0056](decisions/0056-lift-checker-bundles-pinned-spice86.md)).
 
 What a program is (its hash, drive layout and input script) is in a config the restoration keeps;
 cases, generated code and reports stay in its `GAME_DIR`. A restored game never depends on this

@@ -40,9 +40,8 @@ internal sealed class Recorder {
     }
 
     public void Run(string installed, string work) {
-        string driveC = EmulatorSession.PrepareDriveC(_config, _paths.GameDir, installed, work);
-        // Before anything of the last record is deleted.
-        EmulatorSession.VerifyProgram(_config, driveC);
+        // Refuses a program with another hash, before anything of the last record is deleted.
+        string driveC = EmulatorSession.PrepareDriveC(_config, _paths.GameDir, installed, work, "c");
         string dump = Path.Join(work, "dump");
         if (Directory.Exists(dump)) {
             Directory.Delete(dump, recursive: true);
@@ -50,6 +49,11 @@ internal sealed class Recorder {
         string casesRoot = _paths.Cases(_config);
         if (Directory.Exists(casesRoot)) {
             Directory.Delete(casesRoot, recursive: true);
+        }
+        // The cases and the generated code come from the same run; a record that fails leaves neither.
+        string generated = _paths.Generated(_config);
+        if (Directory.Exists(generated)) {
+            Directory.Delete(generated, recursive: true);
         }
         using EmulatorSession session = EmulatorSession.Create(_config, driveC, dump);
         _session = session;
@@ -253,21 +257,17 @@ internal sealed class Recorder {
         Console.WriteLine($"frame {path} at cycle {_session.Machine.CpuState.Cycles}");
     }
 
-    private void CopyGeneratedProject(string dump) {
+    internal void CopyGeneratedProject(string dump) {
         string? project = Directory.GetDirectories(dump, "GeneratedProject", SearchOption.AllDirectories).FirstOrDefault();
         if (project is null) {
-            Console.WriteLine("the dump has no generated project");
-            return;
+            throw new InvalidDataException($"{dump} has no generated project: Spice86 generated no C# from this run");
         }
         string target = _paths.Generated(_config);
-        if (Directory.Exists(target)) {
-            Directory.Delete(target, recursive: true);
-        }
         Directory.CreateDirectory(target);
         foreach (string file in Directory.GetFiles(project, "*.cs")) {
             File.Copy(file, Path.Join(target, Path.GetFileName(file)));
         }
-        Revisions.WriteGenerated(target);
+        Revisions.WriteGenerated(target, _config);
         Console.WriteLine($"generated code: {target}");
     }
 

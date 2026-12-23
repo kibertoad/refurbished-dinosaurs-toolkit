@@ -4,7 +4,7 @@
     The checker needs Spice86 features that no nuget.org release of Spice86 has yet (service call
     events, the AsmExact level of the generator, PIC and PIT state capture, the hold on hardware
     interrupt delivery), so it builds Spice86 from source at this commit
-    (docs/decisions/0053-lift-checker-bundles-pinned-spice86.md).
+    (docs/decisions/0056-lift-checker-bundles-pinned-spice86.md).
     CI clones the repository at the commit; locally, give a checkout of it with -p:Spice86Root.
   -->
   <PropertyGroup>

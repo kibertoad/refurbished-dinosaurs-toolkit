@@ -55,17 +55,22 @@ internal sealed class Checker {
     }
 
     public void Run(string installed, string work, string? only) {
+        Inventory inventory = Inventory.Load(_paths.InventoryPath(_config));
+        if (only is not null && inventory.Rows.All(row => row.Start != only)) {
+            throw new ArgumentException($"{only} is not the start of a function in {inventory.Path}");
+        }
+        GeneratedProvenance provenance = Revisions.ReadGenerated(_paths.Generated(_config));
+        GeneratedProvenance.RequireSameProgram(_paths.Generated(_config), provenance.Build, provenance.Sha256, _config, "record");
         // The record run's C: folder holds what the game wrote during that run; the check starts
         // from a new copy instead.
-        string driveC = EmulatorSession.PrepareDriveC(_config, _paths.GameDir, installed, work, "check-c", fresh: true);
-        GeneratedProvenance provenance = Revisions.ReadGenerated(_paths.Generated(_config));
+        string driveC = EmulatorSession.PrepareDriveC(_config, _paths.GameDir, installed, work, "check-c");
         Console.WriteLine("compiling the generated code");
         GeneratedCode code = GeneratedCode.Compile(_paths.Generated(_config));
         using EmulatorSession session = EmulatorSession.Create(_config, driveC, Path.Join(work, "check-dump"));
         Machine machine = session.Machine;
         PortTap tap = PortTap.Install(machine.IoPortDispatcher);
         CaseRunner runner = new(machine, tap, _config.CycleLimitPerCase,
-            code.Functions.Select(function => (uint)(function.Segment * 16 + function.Offset)).ToHashSet());
+            code.Functions.Select(function => (uint)(function.Segment * 16 + function.Offset)).ToHashSet(), code.RedirectedReturns);
         LiftHost.Current = runner;
         Dictionary<SegmentedAddress, FunctionInformation> informations = [];
         object overrides = Activator.CreateInstance(code.OverridesType,
@@ -73,7 +78,6 @@ internal sealed class Checker {
         CSharpOverrideHelper helper = (CSharpOverrideHelper)overrides;
         machine.CfgCpu.SignalEntry();
 
-        Inventory inventory = Inventory.Load(_paths.InventoryPath(_config));
         Dictionary<long, GeneratedFunction> generatedByLinear = [];
         foreach (GeneratedFunction function in code.Functions) {
             generatedByLinear[session.Map.ToInventoryLinear(function.Segment, function.Offset)] = function;
@@ -108,7 +112,7 @@ internal sealed class Checker {
                 if (branches is null) {
                     // Decode the body from the case's memory, the code as the run had it at the call;
                     // the machine still holds what the previous copy left.
-                    machine.Memory.WriteRam(ram);
+                    runner.LoadRam(ram);
                     branches = DecodeBranches(runner, row, session.Map);
                 }
                 report.Cases++;
@@ -172,7 +176,9 @@ internal sealed class Checker {
         bool originalRan = original.Failure is null && original.UnrecordedReadCount == 0;
         CopyResult lifted = new();
         if (originalRan) {
-            fileProblem ??= DosFiles.Apply(machine.Dos.FileManager, data.Files);
+            // Always applied, also after a problem before the original's copy: that copy moved the positions.
+            string? liftedFileProblem = DosFiles.Apply(machine.Dos.FileManager, data.Files);
+            fileProblem ??= liftedFileProblem;
             lifted = runner.RunLifted(data, ram, entry, generated);
         }
         if (trace is not null) {
@@ -211,14 +217,16 @@ internal sealed class Checker {
         Comparison comparison = new(data.Entry, Math.Min(original.LowestStack, lifted.LowestStack));
         bool truncated = original.EventCount > CopyResult.KeptEvents || lifted.EventCount > CopyResult.KeptEvents;
         if (truncated) {
-            // The kept events stop at the same count in both copies, which can cut a segment of
-            // writes at different places; the writes after the last other event are left to the
-            // comparison of the memory at the end.
-            comparison.CompareEvents(WithoutTrailingWrites(original.Events), WithoutTrailingWrites(lifted.Events));
+            // The kept events stop at the same count in both copies, and a frame-region write only one
+            // copy makes moves that point. So the logs are compared up to the last other event both
+            // kept; the hash covers the other events of the whole copy, and the comparison of the
+            // memory at the end covers the later writes.
+            (List<string> originalKept, List<string> liftedKept) = Comparison.CommonKeptEvents(original.Events, lifted.Events);
+            comparison.CompareEvents(originalKept, liftedKept);
             // Frame-region writes are left out of the counts, so a frame difference stays a note as it
             // does in a copy that kept all its events.
-            if (comparison.Difference is null && (original.TailHash != lifted.TailHash || original.TailOtherEvents != lifted.TailOtherEvents)) {
-                return Outcome("disagree", $"after the first {CopyResult.KeptEvents} events: the interrupts, calls, jumps or port accesses differ (original {original.TailOtherEvents}, lifted {lifted.TailOtherEvents})", comparison.Notes);
+            if (comparison.Difference is null && (original.OtherHash != lifted.OtherHash || original.OtherEvents != lifted.OtherEvents)) {
+                return Outcome("disagree", $"after the first {CopyResult.KeptEvents} events: the interrupts, calls, jumps or port accesses differ (original {original.OtherEvents} in the whole copy, lifted {lifted.OtherEvents})", comparison.Notes);
             }
             if (comparison.Difference is null && original.WritesOutsideFrame != lifted.WritesOutsideFrame) {
                 return Outcome("disagree", $"the original made {original.WritesOutsideFrame} memory writes outside the frame region and the lifted copy {lifted.WritesOutsideFrame}", comparison.Notes);
@@ -240,14 +248,6 @@ internal sealed class Checker {
             return Outcome("disagree", $"the lifted copy read ports more often than the original ({lifted.UnrecordedReadCount} reads more, first {lifted.FirstUnrecordedRead})", comparison.Notes);
         }
         return Outcome(comparison.Notes.Count > 0 ? "agree with notes" : "agree", "", comparison.Notes);
-    }
-
-    private static List<string> WithoutTrailingWrites(List<string> events) {
-        int end = events.Count;
-        while (end > 0 && events[end - 1].StartsWith("W ", StringComparison.Ordinal)) {
-            end--;
-        }
-        return events.GetRange(0, end);
     }
 
     private static void FillCoverage(FunctionReport report, BranchMap branches, HashSet<(ushort, bool)> reached, ushort runSegment, AddressMap map) {
@@ -284,6 +284,8 @@ internal sealed class Checker {
             generator = provenance.Generator,
             checker = Revisions.Checker,
             harness = Revisions.Spice86,
+            build = _config.Build,
+            sha256 = _config.Sha256,
             functions = reports.Count,
             generated = reports.Count(report => report.Method.Length > 0),
             withCases = checkedFunctions.Count,
