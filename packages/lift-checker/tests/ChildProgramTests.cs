@@ -5,14 +5,16 @@ using Xunit;
 /// <summary>Runs with the end-to-end tests in one collection: the checker keeps the case it runs in a static field.</summary>
 [Collection("Spice86")]
 public sealed class ChildProgramTests {
-    [Fact]
-    public void AProgramAnotherOneStartsIsRecordedAndCheckedWithoutTheOtherProgramsCode() {
-        using ChildProgram game = new();
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AProgramAnotherOneStartsIsRecordedAndCheckedWithoutTheOtherProgramsCode(bool sameFirstInstruction) {
+        using ChildProgram game = new(sameFirstInstruction: sameFirstInstruction);
         (int record, _, string recordError) = game.Run("record");
         Assert.Equal((0, ""), (record, recordError));
         GeneratedProvenance provenance = Revisions.ReadGenerated(game.Fixture.Generated);
         Assert.NotNull(provenance.LoadSegment);
-        Assert.Equal(["1000:0000", SyntheticProgram.FunctionStart, SyntheticProgram.CallerStart], provenance.EnteredFunctions!);
+        Assert.Equal(["1000:0000", SyntheticProgram.FunctionStart, SyntheticProgram.CallerStart], provenance.EnteredFunctions!.Keys);
         // OTHER.EXE's function at this address ran while PROG.EXE was not in memory.
         Assert.False(Directory.Exists(Path.Join(game.Fixture.GameDir, "lift", "cases", "PROG.EXE", "1000_0026")));
         // PROG.EXE exits inside its main function, and the call does not stay open for the next program.
@@ -28,13 +30,55 @@ public sealed class ChildProgramTests {
             Assert.Equal(functions[start]["cases"], functions[start]["agree"]);
         }
         Assert.Equal("2", functions[SyntheticProgram.FunctionStart]["reached"]);
+        // OTHER.EXE has a function at the same linear address under the next segment.
+        Assert.Contains($"_{provenance.LoadSegment}_0014_", functions[SyntheticProgram.FunctionStart]["method"]);
         Assert.Equal("", functions["1000:0026"]["method"]);
+        // PROG.EXE runs on into this one, and only OTHER.EXE calls code at its address.
+        Assert.Equal("", functions["1000:0017"]["method"]);
         Assert.All(SyntheticProgram.ReadTsv(Path.Join(game.Fixture.Reports, "cases.tsv")), row => Assert.Equal("as recorded", row["replay"]));
 
         Assert.Equal(0, game.Fixture.Run("inventory").Exit);
         Dictionary<string, Dictionary<string, string>> rows = SyntheticProgram.ReadTsv(game.Fixture.InventoryPath).ToDictionary(row => row["name"]);
         Assert.Equal("lifted", rows["double_it"]["lift"]);
         Assert.Equal("none", rows["never_generated"]["lift"]);
+        Assert.Equal("none", rows["ran_into"]["lift"]);
+    }
+
+    [Fact]
+    public void AProgramThatGetsTheSameMemoryBlockIsNotTakenForTheCheckedOne() {
+        using ChildProgram game = new();
+        File.WriteAllText(Path.Join(game.Fixture.Installed, "START.BAT"), "C:\\PROG.EXE\r\nC:\\HIGH.EXE\r\n");
+        game.WriteConfig(cdDrive: null, startProgram: "START.BAT");
+        (int exit, _, string error) = game.Fixture.Run("record");
+        Assert.Equal((0, ""), (exit, error));
+        string[] entered = [.. Revisions.ReadGenerated(game.Fixture.Generated).EnteredFunctions!.Keys];
+        Assert.Contains(SyntheticProgram.FunctionStart, entered);
+        Assert.DoesNotContain("1000:0026", entered);
+    }
+
+    [Fact]
+    public void AProgramThatRunsAnotherOneOverItselfIsRecordedAgainAfterwards() {
+        using ChildProgram game = new();
+        File.AppendAllText(game.Fixture.InventoryPath, "1000:0800\t2\tbefore_and_after\t\t\tnone\t\n1000:0900\t2\tafter\t\t\tnone\t\n");
+        game.WriteConfig(cdDrive: null, checkedProgram: "SWAP.EXE", startProgram: "SWAP.EXE");
+        (int record, _, string recordError) = game.Fixture.Run("record");
+        Assert.Equal((0, ""), (record, recordError));
+        (int check, _, string checkError) = game.Fixture.Run("check");
+        Assert.Equal((0, ""), (check, checkError));
+        Dictionary<string, Dictionary<string, string>> functions =
+            SyntheticProgram.ReadTsv(Path.Join(game.Fixture.Reports, "functions.tsv")).ToDictionary(row => row["start"]);
+        Assert.Equal(("2", "2"), (functions["1000:0800"]["cases"], functions["1000:0800"]["agree"]));
+        Assert.Equal(("1", "1"), (functions["1000:0900"]["cases"], functions["1000:0900"]["agree"]));
+    }
+
+    [Fact]
+    public void ABatchFileCannotStartTheRunWithACd() {
+        using ChildProgram game = new();
+        File.WriteAllText(Path.Join(game.Fixture.Installed, "START.BAT"), "C:\\MENU.EXE\r\n");
+        game.WriteConfig(startProgram: "START.BAT");
+        (int exit, _, string error) = game.Run("record");
+        Assert.Equal(1, exit);
+        Assert.Contains("startProgram is a batch file", error);
     }
 
     [Fact]
@@ -77,6 +121,7 @@ public sealed class ChildProgramTests {
 
     [Theory]
     [InlineData("C")]
+    [InlineData("Z")]
     [InlineData("DE")]
     [InlineData("1")]
     public void ACdDriveThatIsNoFreeLetterIsRefused(string drive) {
@@ -84,7 +129,20 @@ public sealed class ChildProgramTests {
         game.WriteConfig(cdDrive: drive);
         (int exit, _, string error) = game.Run("record");
         Assert.Equal(1, exit);
-        Assert.Contains("not a letter from D to Z", error);
+        Assert.Contains("not a letter from D to Y", error);
+    }
+
+    [Fact]
+    public void ACheckedProgramThatIsNoExeIsRefused() {
+        using ChildProgram game = new();
+        Directory.CreateDirectory(game.Fixture.Generated);
+        File.WriteAllBytes(Path.Join(game.Fixture.Installed, "PROG.COM"), [0xCD, 0x20]);
+        game.WriteConfig(checkedProgram: "PROG.COM");
+        (int exit, _, string error) = game.Run("record");
+        Assert.Equal(1, exit);
+        Assert.Contains("PROG.COM is not an MZ executable", error);
+        // Refused before the last record was deleted.
+        Assert.True(Directory.Exists(game.Fixture.Generated));
     }
 
     [Fact]

@@ -247,8 +247,8 @@ internal sealed class SyntheticProgram : IDisposable {
         }
     }
 
-    internal static byte[] BuildExecutable(byte[] program) {
-        byte[] code = new byte[0xA0];
+    internal static byte[] BuildExecutable(byte[] program, (ushort Minimum, ushort Maximum)? extraParagraphs = null, ushort stackPointer = 0xFFFE) {
+        byte[] code = new byte[Math.Max(0xA0, program.Length)];
         program.CopyTo(code, 0);
         int size = 0x20 + code.Length;
         byte[] image = new byte[size];
@@ -259,10 +259,10 @@ internal sealed class SyntheticProgram : IDisposable {
             writer.Write((ushort)((size + 511) / 512)); // pages
             writer.Write((ushort)0); // relocations
             writer.Write((ushort)2); // header paragraphs
-            writer.Write((ushort)0x1000); // minimum extra paragraphs: a 64 KiB segment for the stack
-            writer.Write((ushort)0xFFFF); // maximum extra paragraphs
+            writer.Write(extraParagraphs?.Minimum ?? 0x1000); // minimum extra paragraphs: a 64 KiB segment for the stack
+            writer.Write(extraParagraphs?.Maximum ?? 0xFFFF); // maximum extra paragraphs
             writer.Write((ushort)0); // SS
-            writer.Write((ushort)0xFFFE); // SP
+            writer.Write(stackPointer); // SP
             writer.Write((ushort)0); // checksum
             writer.Write((ushort)0); // IP
             writer.Write((ushort)0); // CS

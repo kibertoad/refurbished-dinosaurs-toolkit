@@ -3,6 +3,9 @@ namespace RefurbishedDinosaurs.LiftChecker;
 using System.Reflection;
 
 using Spice86.Core.Emulator.CPU;
+using Spice86.Core.Emulator.CPU.CfgCpu.ControlFlowGraph;
+using Spice86.Core.Emulator.CPU.CfgCpu.ParsedInstruction;
+using Spice86.Core.Emulator.CPU.CfgCpu.ParsedInstruction.SelfModifying;
 using Spice86.Core.Emulator.Devices.Video;
 using Spice86.Core.Emulator.Devices.Input.Keyboard;
 using Spice86.Core.Emulator.ReverseEngineer.CfgCodeGeneration.Model;
@@ -151,6 +154,10 @@ internal sealed class Recorder {
             _cases[row.Start] = cases;
         }
         cases.Calls++;
+        if (_program?.Map is { } map && (state.CS, state.IP) == map.ToRun(row.StartAddress.Segment, row.StartAddress.Offset)
+            && _session.Machine.CfgCpu.ExecutionContextManager.ExecutingNode is { } node) {
+            cases.Entries.Add(node);
+        }
         int wanted = _config.CasesPerFunction;
         if (cases.Saved >= wanted || cases.Saved + cases.Open >= 2 * wanted) {
             return;
@@ -330,18 +337,50 @@ internal sealed class Recorder {
         if (_program?.Map is { } map) {
             File.Copy(Path.Join(project, GeneratedCodeManifest.FileName), Path.Join(target, GeneratedCodeManifest.FileName));
             Revisions.WriteGenerated(target, _config, map.LoadSegment.ToString("X4", System.Globalization.CultureInfo.InvariantCulture),
-                [.. _cases.Keys.Order(StringComparer.Ordinal)]);
+                EnteredFunctions());
         } else {
             Revisions.WriteGenerated(target, _config);
         }
         Console.WriteLine($"generated code: {target}");
     }
 
+    /// <summary>
+    /// The functions of the program under check that the generator can have a method for, with the ids of the
+    /// instructions they were entered at. A function the program only ran on into, from the instruction
+    /// before it, lies inside a block of the function before, and a method at its address is another program's.
+    /// </summary>
+    private SortedDictionary<string, int[]> EnteredFunctions() {
+        SortedDictionary<string, int[]> result = new(StringComparer.Ordinal);
+        foreach ((string start, FunctionCases cases) in _cases) {
+            int[] ids = [.. cases.Entries.Select(Current)
+                .Where(node => node.ContainingBlock is not { } block || ReferenceEquals(block.Entry, node))
+                // A selector's method goes on to the version memory holds, so it comes before theirs.
+                .OrderByDescending(node => node is SelectorNode).ThenBy(node => node.Id)
+                .Select(node => node.Id).Distinct()];
+            if (ids.Length > 0) {
+                result[start] = ids;
+            }
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// The instruction that stands for <paramref name="node"/> at the end of the run: the CPU replaces
+    /// instructions that differ only in a changed operand by one.
+    /// </summary>
+    private ICfgNode Current(ICfgNode node) =>
+        node is CfgInstruction { ContainingBlock: null } replaced
+            ? _session.Machine.CfgCpu.CfgNodeFeeder.NodeIndex.GetAtAddressMatchingFinalSignature(replaced.Address, replaced.SignatureFinal) ?? node
+            : node;
+
     private sealed class FunctionCases {
         public int Calls;
         public int Saved;
         public int Open;
         public HashSet<string> Signatures { get; } = [];
+
+        /// <summary>The versions of the first instruction that ran, for a program that another one starts.</summary>
+        public HashSet<ICfgNode> Entries { get; } = [];
     }
 
     private sealed class OpenCase {

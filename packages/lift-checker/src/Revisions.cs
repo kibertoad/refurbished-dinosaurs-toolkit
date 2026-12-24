@@ -20,7 +20,7 @@ internal static class Revisions {
     /// Writes the generator's revision beside the generated code that <c>record</c> copied, and for a
     /// program that another one started, where it was loaded and which of its functions ran.
     /// </summary>
-    public static void WriteGenerated(string generatedDirectory, LiftConfig config, string? loadSegment = null, string[]? enteredFunctions = null) {
+    public static void WriteGenerated(string generatedDirectory, LiftConfig config, string? loadSegment = null, IReadOnlyDictionary<string, int[]>? enteredFunctions = null) {
         GeneratedProvenance provenance = new() { Generator = Spice86, Recorder = Checker, Build = config.Build, Sha256 = config.Sha256,
             LoadSegment = loadSegment, EnteredFunctions = enteredFunctions };
         File.WriteAllText(Path.Join(generatedDirectory, GeneratedProvenanceFile), JsonSerializer.Serialize(provenance, Json.Options));
@@ -62,11 +62,15 @@ internal sealed class GeneratedProvenance {
     public string? LoadSegment { get; init; }
 
     /// <summary>
-    /// The inventory functions that ran in a program that another one started. The generated code also has
+    /// The inventory functions that ran in a program that another one started, each with the ids Spice86 gave
+    /// the instructions it was entered at. The generated code also has
     /// methods of the other programs, at the same addresses, so a method stands for a function of this
-    /// program only when the function is listed here. Null for the started program.
+    /// program only when the function is listed here. A function that the program only ran on into, from
+    /// the instruction before it, has no method of its own and is not listed. When several programs called
+    /// a function at one address, the generator puts the id into each method's name. Null for the started
+    /// program.
     /// </summary>
-    public string[]? EnteredFunctions { get; init; }
+    public IReadOnlyDictionary<string, int[]>? EnteredFunctions { get; init; }
 
     /// <summary>
     /// Refuses files of another program: the folders in GAME_DIR/lift are named after the inventory

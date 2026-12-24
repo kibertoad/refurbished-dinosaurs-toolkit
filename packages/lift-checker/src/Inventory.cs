@@ -124,9 +124,12 @@ internal sealed class AddressMap {
     public long ToInventoryLinear(ushort segment, ushort offset) =>
         (long)segment * 16 + offset - LoadSegment * 16L + InventorySegment * 16L;
 
+    /// <summary>Whether the file starts with a whole MZ header.</summary>
+    public static bool IsExecutable(byte[] image) => image.Length >= 0x1C && image[0] == 'M' && image[1] == 'Z';
+
     /// <summary>Reads the initial CS from an MZ header.</summary>
     public static ushort ReadInitialCs(byte[] image) {
-        if (image.Length < 0x1C || image[0] != 'M' || image[1] != 'Z') {
+        if (!IsExecutable(image)) {
             throw new InvalidDataException("not an MZ executable");
         }
         return BitConverter.ToUInt16(image, 0x16);

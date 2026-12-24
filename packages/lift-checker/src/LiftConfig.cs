@@ -78,8 +78,13 @@ internal sealed class LiftConfig {
         if ((config.CheckedProgram is null) != (config.StartProgramSha256 is null)) {
             throw new InvalidDataException($"{path}: checkedProgram and startProgramSha256 need each other");
         }
-        if (config.CdDrive is { } drive && (drive.Length != 1 || char.ToUpperInvariant(drive[0]) is < 'D' or > 'Z')) {
-            throw new InvalidDataException($"{path}: cdDrive is '{drive}', not a letter from D to Z");
+        // Spice86 keeps COMMAND.COM and its other own programs on Z:, which a CD there would replace.
+        if (config.CdDrive is { } drive && (drive.Length != 1 || char.ToUpperInvariant(drive[0]) is < 'D' or > 'Y')) {
+            throw new InvalidDataException($"{path}: cdDrive is '{drive}', not a letter from D to Y");
+        }
+        if (config.CdDrive is not null && config.StartProgram.EndsWith(".BAT", StringComparison.OrdinalIgnoreCase)) {
+            // Spice86 runs the batch file up to its first program while it creates the machine, before a CD can be mounted.
+            throw new InvalidDataException($"{path}: startProgram is a batch file, whose first commands would run before the CD at cdDrive is mounted: name the program it starts instead");
         }
         return config;
     }

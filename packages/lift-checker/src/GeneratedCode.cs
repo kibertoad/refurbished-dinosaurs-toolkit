@@ -126,23 +126,42 @@ internal sealed partial class GeneratedCode {
     }
 
     /// <summary>
-    /// The run addresses of the instructions the generator printed for each function, from the manifest
-    /// beside the code. The versions of a function whose code changed count as one function.
+    /// The methods of a function entered at an address, at instructions with these ids, in the ids' order.
+    /// When the generator has several methods for one address, because two programs called different code there
+    /// or because the code changed, each has the id of its first instruction in its name.
     /// </summary>
-    public static Dictionary<(ushort Segment, ushort Offset), HashSet<uint>> PrintedInstructions(string directory) {
+    public GeneratedFunction[] MethodsOf((ushort Segment, ushort Offset) address, int[] ids) {
+        GeneratedFunction[] methods = [.. Functions.Where(function => (function.Segment, function.Offset) == address)];
+        return methods.Length == 1
+            ? methods
+            : [.. ids.SelectMany(id => methods.Where(function =>
+                MethodName().Match(function.Method).Groups["name"].Value.EndsWith($"_{id}", StringComparison.Ordinal)))];
+    }
+
+    /// <summary>The entry of a generated method, which takes the offset it is entered at when it has several.</summary>
+    public static Func<int, Action> EntryOf(object overrides, GeneratedFunction function) {
+        MethodInfo method = overrides.GetType().GetMethod(function.Method)!;
+        if (method.GetParameters().Length == 0) {
+            Func<Action> entry = method.CreateDelegate<Func<Action>>(overrides);
+            return _ => entry();
+        }
+        return method.CreateDelegate<Func<int, Action>>(overrides);
+    }
+
+    /// <summary>
+    /// The run addresses of the instructions the generator printed in each method, from the manifest beside
+    /// the code.
+    /// </summary>
+    public static Dictionary<string, HashSet<uint>> PrintedInstructions(string directory) {
         string path = Path.Join(directory, GeneratedCodeManifest.FileName);
         if (!File.Exists(path)) {
             throw new FileNotFoundException($"{path} is missing: run record again");
         }
-        Dictionary<(ushort, ushort), HashSet<uint>> result = [];
+        Dictionary<string, HashSet<uint>> result = [];
         foreach (AddressMapEntryManifest entry in GeneratedCodeManifest.FromJson(File.ReadAllText(path)).AddressMap) {
-            if (MethodName().Match(entry.Method) is not { Success: true } match) {
-                continue;
-            }
-            (ushort, ushort) function = (Convert.ToUInt16(match.Groups["segment"].Value, 16), Convert.ToUInt16(match.Groups["offset"].Value, 16));
-            if (!result.TryGetValue(function, out HashSet<uint>? addresses)) {
+            if (!result.TryGetValue(entry.Method, out HashSet<uint>? addresses)) {
                 addresses = [];
-                result[function] = addresses;
+                result[entry.Method] = addresses;
             }
             (ushort segment, ushort offset) = Inventory.ParseAddress(entry.Address);
             addresses.Add((uint)(segment * 16 + offset));

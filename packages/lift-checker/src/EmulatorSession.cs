@@ -134,8 +134,18 @@ internal sealed class EmulatorSession : IDisposable {
         return new EmulatorSession(injection, configuration, new AddressMap(config.InventorySegment, loadSegment), driveC);
     }
 
-    /// <summary>Reads the program under check on C: and refuses it when its SHA-256 is not the config's.</summary>
-    public static byte[] VerifyProgram(LiftConfig config, string driveC) => Verify(driveC, config.ProgramUnderCheck, config.Sha256);
+    /// <summary>
+    /// Reads the program under check on C: and refuses it when its SHA-256 is not the config's, or when it
+    /// is not an MZ executable: DOS loads a COM program at another distance from its PSP, so the
+    /// inventory's addresses would map to the wrong instructions.
+    /// </summary>
+    public static byte[] VerifyProgram(LiftConfig config, string driveC) {
+        byte[] image = Verify(driveC, config.ProgramUnderCheck, config.Sha256);
+        if (!AddressMap.IsExecutable(image)) {
+            throw new InvalidDataException($"{config.ProgramUnderCheck} is not an MZ executable, and the checker covers no other kind");
+        }
+        return image;
+    }
 
     private static void VerifyStartProgram(LiftConfig config, string driveC) {
         if (config.StartProgramSha256 is { } sha256) {

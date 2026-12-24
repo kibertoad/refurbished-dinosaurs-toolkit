@@ -22,6 +22,9 @@ internal sealed class CheckedProgram {
     private uint _end;
     private bool _inMemory;
 
+    /// <summary>Another program was loaded over the image, in memory that the checked program gave back.</summary>
+    private bool _swappedOut;
+
     public CheckedProgram(LiftConfig config, EmulatorSession session) {
         _config = config;
         _session = session;
@@ -38,10 +41,13 @@ internal sealed class CheckedProgram {
     public string? Problem { get; private set; }
 
     /// <summary>
-    /// True while the program is loaded at <see cref="Map"/>'s segment: no other program was loaded over
-    /// it, and the memory block of its PSP still belongs to it, which ends when it exits.
+    /// True while the program is loaded at <see cref="Map"/>'s segment: the memory block of its PSP still
+    /// belongs to it, which ends when it exits, and no other program's code is over its own. A program can
+    /// give back most of its memory, start another one there and put its own code back afterwards, so after
+    /// such a load it counts as loaded again when it is DOS's current program again.
     /// </summary>
-    public bool IsLoaded => _inMemory && _session.Machine.Memory.UInt16[(uint)(_psp - 1) * 16 + 1] == _psp;
+    public bool IsLoaded => _inMemory && _session.Machine.Memory.UInt16[(uint)(_psp - 1) * 16 + 1] == _psp
+        && (!_swappedOut || _session.Machine.Dos.DosSwappableDataArea.CurrentProgramSegmentPrefix == _psp);
 
     /// <summary>The programs DOS loaded, for the message about a run that never started the checked one.</summary>
     public string LoadedPrograms => _loadedPrograms.Count == 0 ? "none" : string.Join(", ", _loadedPrograms.Distinct());
@@ -49,7 +55,7 @@ internal sealed class CheckedProgram {
     /// <summary>
     /// Starts to follow the loads. <paramref name="onChange"/> is called before a loaded program's first
     /// instruction, with true for the first load of the checked program, and with false when it is loaded
-    /// again at the same segment or another program is loaded over it, which ends every call open in it.
+    /// again at the same segment or another program takes its memory, which ends every call open in it.
     /// </summary>
     public void Follow(Action<bool> onChange) {
         _onChange = onChange;
@@ -62,7 +68,8 @@ internal sealed class CheckedProgram {
     }
 
     private void OnLoaded(LoadedImage image) {
-        if (image.Kind != LoadedImageKind.DosProgram) {
+        // A batch file's PAUSE and CHOICE run as programs of their own.
+        if (image.Kind is not (LoadedImageKind.DosProgram or LoadedImageKind.InternalBatchProgram)) {
             return;
         }
         _loadedPrograms.Add(image.Name);
@@ -83,14 +90,20 @@ internal sealed class CheckedProgram {
             _start = image.StartAddress;
             _end = image.StartAddress + image.SizeInBytes;
             _inMemory = true;
+            _swappedOut = false;
             _onChange(first);
             return;
         }
         if (isChecked) {
             LoadsElsewhere++;
         }
-        if (_inMemory && image.StartAddress < _end && image.StartAddress + image.SizeInBytes > _start) {
+        if (_inMemory && image.FirstSegment == _psp) {
+            // The new program owns the memory block that IsLoaded looks at. Its image can lie elsewhere in the
+            // block: DOS loads an EXE that asks for no extra memory at the end of it.
             _inMemory = false;
+            _onChange(false);
+        } else if (_inMemory && image.StartAddress < _end && image.StartAddress + image.SizeInBytes > _start) {
+            _swappedOut = true;
             _onChange(false);
         }
     }

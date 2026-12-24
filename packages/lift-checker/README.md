@@ -38,8 +38,8 @@ records the decision.
 ## Commands
 
 ```sh
-dinorefurb-lift record --config <file> --game-dir <dir> --installed <dir> --work <new run folder> [--frames <dir>] [--repository <dir>]
-dinorefurb-lift check --config <file> --game-dir <dir> --installed <dir> --work <same run folder> [--function SSSS:OOOO] [--repository <dir>]
+dinorefurb-lift record --config <file> --game-dir <dir> --installed <dir> --work <new run folder> [--cd <image>] [--frames <dir>] [--repository <dir>]
+dinorefurb-lift check --config <file> --game-dir <dir> --installed <dir> --work <same run folder> [--cd <image>] [--function SSSS:OOOO] [--repository <dir>]
 dinorefurb-lift inventory --config <file> --game-dir <dir> [--repository <dir>]
 dinorefurb-lift version
 ```
@@ -57,8 +57,9 @@ config's `cdDrive` before the program's first instruction. The checker only read
 check its hash.
 
 Exit codes: 0 when the command finished, 1 when it failed (a missing or malformed file, an
-executable whose SHA-256 is not the config's, a `checkedProgram` that never ran, generated code that is not at the `AsmExact` level or does
-not compile, a program Spice86 could not start or run on), 2 for a usage error.
+executable whose SHA-256 is not the config's or that is not an MZ EXE, a `checkedProgram` that never
+ran, generated code that is not at the `AsmExact` level or does not compile, a program Spice86 could
+not start or run on), 2 for a usage error.
 
 ### record
 
@@ -70,12 +71,14 @@ input script, each key and mouse event at a fixed cycle through Spice86's input 
 execution breakpoint at the entry of every function in the inventory, mapped to where Spice86
 loaded the image (the CS the program starts with less the MZ header's initial CS).
 
-When the config has a `checkedProgram`, the breakpoints go in when DOS loads that program from C:, at
-the segment DOS loads it at. Its SHA-256 is checked again then, since the programs before it can have
-written to the file. Programs that one parent starts in turn are loaded at the same address, so an
-entry counts only while the checked program is in memory. A call open when the program exits is
-dropped. Loads of the program at another segment than its first one are counted and not recorded.
-`record` fails when the program never ran, and lists the programs DOS loaded.
+When the config has a `checkedProgram`, the breakpoints go in when DOS loads that program from C:,
+at the segment DOS loads it at. Its SHA-256 is checked again then, since the programs before it can
+have written to the file. Programs that one parent starts in turn are loaded at the same address, so
+an entry counts only while the checked program is in memory. A call open when the program exits is
+dropped. So is one open when the program starts another one over its own code, as a program does
+that gives back most of its memory first; its entries count again once that program has ended. Loads
+of the program at another segment than its first one are counted and not recorded. `record` fails
+when the program never ran, and lists the programs DOS loaded.
 
 For the first `casesPerFunction` calls of each function, preferring calls whose registers differ
 from the calls already kept, it saves a case in `GAME_DIR/lift/cases/<file>/<start>/<n>/`: the
@@ -99,10 +102,15 @@ cases and the generated code come from the same run. Beside the code, `lift-prov
 the Spice86 that generated it, the checker that recorded it, and the build and SHA-256 of the
 program. For a `checkedProgram` it also has the segment it ran at and the inventory functions that
 ran, and Spice86's `manifest.json` is kept beside it. The generated code then holds every program of
-the run, and a function the checked program did not run gets no method, even when another program had
-a function at its address. Two builds whose configs name the same `inventoryFile` share these folders, so `check` and
-`inventory` refuse files that another build's record or check left there. `record` deletes the last record's
-cases and generated code before the run, and fails when Spice86 generated no code from it.
+the run. A function gets a method only when the checked program ran it and the method has the
+function's own segment and offset, so another program's function at its address does not stand for
+it. A function that the checked program only runs on into from the instruction before it gets none
+either: its code is in the method of the function before. When two programs called different
+functions at one address, the generator has a method for each, and `check` takes the one that starts
+with the instruction the checked program was entered at. Two builds whose configs name the same
+`inventoryFile` share these folders, so `check` and `inventory` refuse files that another build's
+record or check left there. `record` deletes the last record's cases and generated code before the
+run, and fails when Spice86 generated no code from it.
 
 `--frames` saves a BMP of the screen at each input step that names a frame, and at the end.
 
@@ -234,7 +242,7 @@ whose SHA-256 is not the config's.
 | `startProgram` | The program to start, relative to C:. |
 | `checkedProgram` | The program the inventory covers, relative to C:, when `startProgram` starts it through DOS (`INT 21h`, `AH=4Bh`). It must be an EXE on C:. |
 | `startProgramSha256` | The SHA-256 of `startProgram`, required with `checkedProgram`. |
-| `cdDrive` | The drive letter for the image given with `--cd`, from `D` to `Z`. |
+| `cdDrive` | The drive letter for the image given with `--cd`, from `D` to `Y`. Spice86 keeps `COMMAND.COM` and its other own programs on Z:. `startProgram` must not be a batch file then, since Spice86 runs its first commands before a CD can be mounted. |
 | `spice86Arguments` | Spice86 options added to the ones the checker always gives, such as `["--SbType", "Sb16"]`. |
 | `instructionTimeScale` | Emulated cycles per emulated second (default 20,000,000). |
 | `clockStartTime` | The emulated clock's start, so the dates the program reads repeat (default `1995-06-01T12:00:00Z`). |

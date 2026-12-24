@@ -73,7 +73,7 @@ internal sealed class Checker {
         GeneratedCode code = GeneratedCode.Compile(_paths.Generated(_config));
         using EmulatorSession session = EmulatorSession.Create(_config, driveC, Path.Join(work, "check-dump"), cdImage);
         AddressMap map = session.Map ?? new AddressMap(_config.InventorySegment, Convert.ToUInt16(provenance.LoadSegment, 16));
-        HashSet<string>? entered = provenance.EnteredFunctions?.ToHashSet();
+        IReadOnlyDictionary<string, int[]>? entered = provenance.EnteredFunctions;
         Machine machine = session.Machine;
         PortTap tap = PortTap.Install(machine.IoPortDispatcher);
         CaseRunner runner = new(machine, tap, _config.CycleLimitPerCase,
@@ -89,7 +89,7 @@ internal sealed class Checker {
         foreach (GeneratedFunction function in code.Functions) {
             generatedByLinear[map.ToInventoryLinear(function.Segment, function.Offset)] = function;
         }
-        Dictionary<(ushort, ushort), HashSet<uint>>? printed =
+        Dictionary<string, HashSet<uint>>? printed =
             _config.CheckedProgram is null ? null : GeneratedCode.PrintedInstructions(_paths.Generated(_config));
         List<FunctionReport> reports = [];
         StringBuilder caseLines = new("function\tcase\tresult\toriginal events\tlifted events\toriginal cycles\tlifted cycles\tfirst difference\tnotes\treplay\theld interrupts\n");
@@ -99,10 +99,13 @@ internal sealed class Checker {
             }
             (ushort segment, ushort offset) = row.StartAddress;
             FunctionReport report = new() { Start = row.Start };
-            // A method at the address of a function that never ran is another program's.
-            GeneratedFunction? generated = entered is null || entered.Contains(row.Start)
+            // Of several programs' code, only a method at the function's own segment and offset can be its
+            // method, and only when the function ran: another program can have a method at the same address,
+            // also under another segment.
+            GeneratedFunction[] own = entered?.TryGetValue(row.Start, out int[]? ids) == true ? code.MethodsOf(map.ToRun(segment, offset), ids) : [];
+            GeneratedFunction? generated = entered is null
                 ? generatedByLinear.GetValueOrDefault((long)segment * 16 + offset)
-                : null;
+                : own.FirstOrDefault();
             if (generated is not null) {
                 report.Method = generated.Method;
             }
@@ -115,10 +118,14 @@ internal sealed class Checker {
                 continue;
             }
             (ushort runSegment, ushort runOffset) = map.ToRun(segment, offset);
-            Func<int, Action> entry = helper.FunctionInformations[new SegmentedAddress(generated.Segment, generated.Offset)].FunctionOverride
+            // Of several methods at one address, the generated code registers only one.
+            Func<int, Action> entry = (entered is null
+                    ? helper.FunctionInformations[new SegmentedAddress(generated.Segment, generated.Offset)].FunctionOverride
+                    : GeneratedCode.EntryOf(helper, generated))
                 ?? throw new InvalidOperationException($"{generated.Method} has no override");
             if (printed is not null) {
-                runner.OwnInstructions = printed.GetValueOrDefault((generated.Segment, generated.Offset));
+                // The method that picks the version of changed code goes on in the other methods.
+                runner.OwnInstructions = [.. own.SelectMany(method => printed.GetValueOrDefault(method.Method) ?? [])];
             }
             HashSet<(ushort, bool)> reached = [];
             BranchMap? branches = null;
