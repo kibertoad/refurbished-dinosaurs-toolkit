@@ -218,6 +218,52 @@ otherwise. Derive the map from the section table, never from a hand-entered base
 and `operand-candidates` commands scan declared regions for calls and encoded operands with
 coverage and controls.
 
+## Code that no call or jump leads to
+
+Ghidra finds code by following calls and jumps, so an inventory misses functions a program reaches
+in another way. In a real-mode DOS program these are the interrupt handlers it installs and the
+functions it calls through a pointer, such as the callbacks in a menu table. Ghidra also continues
+past an INT 21h that ends the program, and reads the data after it as code of the last function.
+
+`ReportDosCodeRoots` finds both in an analysed program:
+
+```powershell
+& $analyzeHeadless $projectRoot Restoration -process 'GAME.EXE' -readOnly -noanalysis `
+  -scriptPath (scientific-method-engine ghidra-scripts) -postScript ReportDosCodeRoots.java
+```
+
+Copy the text after each `root: ` into a file whose first line is `kind`, `address` and `reason`,
+separated by tabs:
+
+```text
+kind	address	reason
+exit	1000:0123	INT 21h function 4Ch ends the program
+function	1000:0456	handler of interrupt 09h, set at 1000:0400
+```
+
+The report also lists the places it cannot decide, such as `CALL BX`. Read each of them, find the
+table or the instructions that set the pointer, and add a `function` row for each target, with the
+table's address as the reason. A target that lies in another file, such as a sound driver the
+program loads, belongs in that file's inventory.
+
+Then import the program into a new project with the list, which has to be applied before the
+analysis runs:
+
+```powershell
+& $analyzeHeadless $projectRoot Restoration -import $ownedExecutable `
+  -scriptPath (scientific-method-engine ghidra-scripts) -preScript ApplyCodeRoots.java $roots
+```
+
+Its log must have the line `Applied N exits and N functions.` Run the report again on the new
+project, since a function it added can install handlers and call through pointers of its own. The
+list is complete when the report has no `root:` line and every other line has been read. Commit the
+list, which holds only addresses and your own words, beside the inventory's other inputs.
+
+The report reads constants back over at most 12 instructions and only within straight code. It does
+not see a handler written straight into the interrupt table, or a program that ends in another way
+than INT 20h and INT 21h functions 00h, 31h and 4Ch. A function that ran in the original and is
+missing from the inventory shows such a gap.
+
 ## Exporting a function inventory
 
 `ExportFunctionInventory` writes the function inventory that the work protocol's

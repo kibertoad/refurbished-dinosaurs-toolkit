@@ -75,6 +75,7 @@ Finding references and calls:
 | `ReportFirstArgumentCallSummary` | callee address | the literal first argument of every call, read as in `ReportConstantFirstArgumentCalls`, and each call without one with the reason |
 | `ReportCallsToRange` | start address, end address (inclusive), optional kind (`all`, `calls` or `jumps`; default `all`) | calls and jumps whose target lies in the range, each labelled `[call]` or `[jump]`, then the counts or the cap |
 | `ReportCallPaths` | start function, target function, maximum depth | direct-call paths between the two |
+| `ReportDosCodeRoots` | none | for a real-mode program, a `root:` line for each DOS exit Ghidra continues past and each interrupt handler the code installs with INT 21h function 25h at a constant address in its own segment, in the form `ApplyCodeRoots` reads; then a line for each place to read by hand: an indirect call or jump with no known target, a handler address that is not a constant, and an INT 21h whose function is not. Then the counts or the cap |
 | `ReportRandomnessCandidates` | none | references to C runtime and Windows random and timing functions |
 
 Exporting for comparison (each writes one file and refuses to overwrite where noted):
@@ -92,6 +93,7 @@ argument lists with the evidence that justifies them):
 
 | Script | Arguments | Changes |
 |---|---|---|
+| `ApplyCodeRoots` | path of a list of code roots | before the analysis, marks each listed DOS exit as not returning and creates a function at each listed address ([Code that no call or jump leads to](https://github.com/kibertoad/refurbished-dinosaurs-toolkit/blob/main/docs/ghidra-workflow.md#code-that-no-call-or-jump-leads-to)). A list with a row it cannot apply is refused before anything changes |
 | `CreateFunctions` | one or more entry addresses | creates functions at indirect-call targets Ghidra missed |
 | `RecoverCitedFunctions` | file of 8-digit hex addresses, optional CSV column | disassembles and creates a function at each address inside executable memory |
 | `ClearNoReturnFunctions` | one or more addresses | clears a wrong no-return flag on each containing function |
