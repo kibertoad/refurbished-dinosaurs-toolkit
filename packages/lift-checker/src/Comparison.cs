@@ -143,13 +143,19 @@ internal sealed class Comparison {
             ReadOnlySpan<byte> a = original.Pages[page].Content.Span;
             ReadOnlySpan<byte> b = lifted.Pages[page].Content.Span;
             int offset = a.CommonPrefixLength(b);
-            if (offset < a.Length) {
+            // The state leaves out the zeros at the end of a page, so equal beginnings can have other lengths.
+            while (offset < Math.Max(a.Length, b.Length) && ByteAt(a, offset) == ByteAt(b, offset)) {
+                offset++;
+            }
+            if (offset < Math.Max(a.Length, b.Length)) {
                 EmmHandleState? owner = original.Handles.FirstOrDefault(handle => handle.LogicalPages.Contains(page));
                 string name = owner is null ? "an EMS page of no handle" : $"page {owner.LogicalPages.IndexOf(page)} of EMS handle {owner.HandleNumber}";
-                Difference ??= $"{name} differs at the end at {offset:X4}: {a[offset]:X2}/{b[offset]:X2}";
+                Difference ??= $"{name} differs at the end at {offset:X4}: {ByteAt(a, offset):X2}/{ByteAt(b, offset):X2}";
                 return;
             }
         }
+
+        static byte ByteAt(ReadOnlySpan<byte> content, int offset) => offset < content.Length ? content[offset] : (byte)0;
     }
 
     private static List<(uint Address, byte Value)> Writes(List<string> events, ref int index) {

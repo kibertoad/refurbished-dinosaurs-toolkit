@@ -1,5 +1,7 @@
 namespace RefurbishedDinosaurs.LiftChecker.Tests;
 
+using Spice86.Core.Emulator.InterruptHandlers.Dos.Ems;
+
 using Xunit;
 
 public sealed class ProgramTests {
@@ -169,6 +171,19 @@ public sealed class ComparisonTests {
         Comparison outside = new(Entry, lowestStack: 0xFC);
         outside.CompareMemory(original, lifted, frameOnlyAsNote: true);
         Assert.Equal("memory at the end differs at 00500: 00/01", outside.Difference);
+    }
+
+    [Theory]
+    [InlineData(new byte[] { 1, 2 }, new byte[] { 1, 2 }, null)]
+    [InlineData(new byte[] { 1, 2 }, new byte[] { 1, 3 }, "page 0 of EMS handle 1 differs at the end at 0001: 02/03")]
+    [InlineData(new byte[] { 1 }, new byte[] { 1, 0, 5 }, "page 0 of EMS handle 1 differs at the end at 0002: 00/05")]
+    [InlineData(new byte[] { 1, 0, 5 }, new byte[] { 1 }, "page 0 of EMS handle 1 differs at the end at 0002: 05/00")]
+    [InlineData(new byte[] { }, new byte[] { 5 }, "page 0 of EMS handle 1 differs at the end at 0000: 00/05")]
+    public void EmsPagesCompareInFullThoughTheirStateLeavesOutTheZerosAtTheEnd(byte[] original, byte[] lifted, string? difference) {
+        static EmsState State(byte[] content) => new([new EmmPageState(0, content)], [new EmmHandleState(1, "", false, [0])], [0], []);
+        Comparison comparison = new(new Registers(), 0);
+        comparison.CompareExpandedMemory(State(original), State(lifted));
+        Assert.Equal(difference, comparison.Difference);
     }
 
     [Fact]
