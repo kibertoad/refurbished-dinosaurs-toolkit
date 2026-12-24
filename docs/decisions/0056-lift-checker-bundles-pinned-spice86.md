@@ -14,8 +14,8 @@ same tool, so it belongs here ([ADR 0001](0001-repository-boundary.md)).
 
 The checker runs Spice86 in-process and uses four Spice86 features that no nuget.org release of
 Spice86 has: an event for each DOS or BIOS service call, the generator's `AsmExact` level
-(`--GeneratedCode`), state capture and restore for the PIC and the PIT
-(`Machine.CaptureDeviceState`), and a hold on hardware interrupt delivery
+(`--GeneratedCode`), state capture and restore for the PIC, the PIT
+and the EMS driver (`Machine.CaptureDeviceState`), and a hold on hardware interrupt delivery
 (`HardwareInterruptGate.HoldDelivery`). nuget.org's newest Spice86 is 16.1.0, from August 2026. Spice86
 publishes a pre-release package for each master commit only to GitHub Packages, which needs a
 GitHub token even to read, and its `latest` GitHub release is rebuilt from master and replaces its

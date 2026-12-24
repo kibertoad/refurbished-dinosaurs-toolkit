@@ -4,6 +4,7 @@ using System.IO.Compression;
 using System.Text.Json;
 
 using Spice86.Core.Emulator.CPU;
+using Spice86.Core.Emulator.InterruptHandlers.Dos.Ems;
 using Spice86.Core.Emulator.VM;
 
 /// <summary>The CPU registers and flags at one point.</summary>
@@ -105,26 +106,44 @@ internal sealed class CaseData {
     public List<OpenFile> Files { get; init; } = [];
 
     /// <summary>
-    /// The state of the interrupt controllers and the timer at the call's entry, from
+    /// The state of the interrupt controllers, the timer and the EMS driver at the call's entry, from
     /// <c>Machine.CaptureDeviceState</c>. Null in a case recorded before the checker saved it; such a
-    /// case leaves the check machine's devices as they are.
+    /// case leaves the check machine's devices as they are. The EMS driver's part holds every allocated
+    /// page, so it is in a compressed file of its own; a case without that file leaves the driver as it is.
     /// </summary>
-    public MachineDeviceState? Devices { get; init; }
+    public MachineDeviceState? Devices { get; set; }
 
     public const string StateFile = "case.json";
     public const string RamFile = "ram.bin.gz";
+    public const string EmsFile = "ems.json.gz";
 
     public void Save(string directory, byte[] ram) {
         Directory.CreateDirectory(directory);
+        MachineDeviceState? devices = Devices;
+        Devices = devices is null ? null : devices with { Ems = null };
         File.WriteAllText(Path.Join(directory, StateFile), JsonSerializer.Serialize(this, Json.Options));
+        Devices = devices;
+        if (devices?.Ems is { } ems) {
+            using FileStream emsFile = File.Create(Path.Join(directory, EmsFile));
+            using GZipStream emsGzip = new(emsFile, CompressionLevel.Fastest);
+            JsonSerializer.Serialize(emsGzip, ems, Json.Options);
+        }
         using FileStream file = File.Create(Path.Join(directory, RamFile));
         using GZipStream gzip = new(file, CompressionLevel.Fastest);
         gzip.Write(ram);
     }
 
-    public static CaseData Load(string directory) =>
-        JsonSerializer.Deserialize<CaseData>(File.ReadAllText(Path.Join(directory, StateFile)), Json.Options)
-        ?? throw new InvalidDataException($"{directory} has no case");
+    public static CaseData Load(string directory) {
+        CaseData data = JsonSerializer.Deserialize<CaseData>(File.ReadAllText(Path.Join(directory, StateFile)), Json.Options)
+            ?? throw new InvalidDataException($"{directory} has no case");
+        string emsPath = Path.Join(directory, EmsFile);
+        if (data.Devices is { } devices && File.Exists(emsPath)) {
+            using FileStream file = File.OpenRead(emsPath);
+            using GZipStream gzip = new(file, CompressionMode.Decompress);
+            data.Devices = devices with { Ems = JsonSerializer.Deserialize<EmsState>(gzip, Json.Options) };
+        }
+        return data;
+    }
 
     public static byte[] LoadRam(string directory) {
         using FileStream file = File.OpenRead(Path.Join(directory, RamFile));

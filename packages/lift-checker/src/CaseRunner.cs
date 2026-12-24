@@ -9,6 +9,7 @@ using Spice86.Core.Emulator.CPU.InterruptDelivery;
 using Spice86.Core.Emulator.Devices.ExternalInput;
 using Spice86.Core.Emulator.InterruptHandlers;
 using Spice86.Core.Emulator.InterruptHandlers.Common.Contracts;
+using Spice86.Core.Emulator.InterruptHandlers.Dos.Ems;
 using Spice86.Core.Emulator.Function;
 using Spice86.Core.Emulator.Memory;
 using Spice86.Core.Emulator.OperatingSystem;
@@ -59,6 +60,13 @@ internal sealed class CopyResult {
     public byte[]? FinalRam { get; set; }
 
     /// <summary>
+    /// The state of the EMS driver when the copy ended, or null for a case that did not save the driver's
+    /// state, whose copies start with different ones. It holds the pages that are not mapped, which
+    /// <see cref="FinalRam"/> does not.
+    /// </summary>
+    public EmsState? FinalEms { get; set; }
+
+    /// <summary>
     /// A copy that fills the screen logs millions of byte writes. Past this many events, writes are
     /// only counted and the memory at the end is compared; the other events are hashed in order.
     /// </summary>
@@ -101,8 +109,8 @@ internal sealed class CopyResult {
 /// the function's generated method with every callee run as the original's code. Both copies log
 /// memory writes (by byte), port reads and writes, the interrupts and DOS or BIOS services the
 /// function's own code calls, and the calls it makes with the registers at each callee's entry.
-/// Hardware interrupt delivery is held for the length of each copy, and the interrupt controllers and
-/// the timer start each copy in the state the recorded call found them in.
+/// Hardware interrupt delivery is held for the length of each copy, and the interrupt controllers,
+/// the timer and the EMS driver start each copy in the state the recorded call found them in.
 /// </summary>
 public sealed class CaseRunner : IServiceCallObserver {
     /// <summary>CF, PF, AF, ZF, SF, TF, IF, DF and OF.</summary>
@@ -137,8 +145,11 @@ public sealed class CaseRunner : IServiceCallObserver {
     /// <summary>True when the function's own code has just resumed after a callee or an interrupt returned.</summary>
     private bool _resumed;
 
-    /// <summary>The run addresses at which a generated function starts.</summary>
-    private readonly HashSet<uint> _functionEntries;
+    /// <summary>
+    /// The segments and offsets at which a generated function starts. The generated code jumps to a method
+    /// by both, and a function of another program can start at the same address under another segment.
+    /// </summary>
+    private readonly HashSet<(ushort Segment, ushort Offset)> _functionEntries;
 
     /// <summary>
     /// The run addresses of the instructions printed in the generated methods of the function under
@@ -155,7 +166,7 @@ public sealed class CaseRunner : IServiceCallObserver {
 
     private CaseData? _case;
 
-    internal CaseRunner(Machine machine, PortTap tap, long cyclesPerCopy, HashSet<uint> functionEntries,
+    internal CaseRunner(Machine machine, PortTap tap, long cyclesPerCopy, HashSet<(ushort Segment, ushort Offset)> functionEntries,
         IReadOnlyDictionary<(ushort Segment, ushort Offset), IReadOnlySet<ushort>> redirectedReturns) {
         _functionEntries = functionEntries;
         _redirectedReturns = redirectedReturns;
@@ -213,6 +224,8 @@ public sealed class CaseRunner : IServiceCallObserver {
         data.Entry.Write(_state);
         ForgetNextNode();
         if (data.Devices is { } devices) {
+            // After LoadRam: it writes the page frame's bytes to the pages the copy before left mapped, where a
+            // changed byte drops the instruction parsed from it. The EMS driver's own pages then replace those.
             _machine.RestoreDeviceState(devices);
         }
         // Held, not masked: the program's own masks stay as restored, and the hold lists where the copy
@@ -285,6 +298,9 @@ public sealed class CaseRunner : IServiceCallObserver {
         _result.Exit = Registers.Read(_state);
         _result.Cycles = _state.Cycles - _startCycle;
         _result.FinalRam = _memory.ReadRam(Recorder.SavedRamLength);
+        if (_case?.Devices?.Ems is not null) {
+            _result.FinalEms = _machine.CaptureDeviceState(MachineDevices.Ems).Ems;
+        }
         return _result;
     }
 
@@ -442,7 +458,7 @@ public sealed class CaseRunner : IServiceCallObserver {
                 return;
             }
         }
-        if ((_previous is not null || resumed) && _functionEntries.Contains((uint)(cs * 16 + ip))
+        if ((_previous is not null || resumed) && _functionEntries.Contains((cs, ip))
             && !(ranOn && OwnInstructions?.Contains((uint)(cs * 16 + ip)) == true)
             && (cs != _target.Segment || ip != _target.Offset)) {
             // The function's own code went on into another function without a call, which the

@@ -74,6 +74,22 @@ internal sealed class ChildProgram : IDisposable {
         [0x04, 0x00, 0x00, 0x00]);            // 80 the far pointer, whose segment 09 fills in
 
     /// <summary>
+    /// An OTHER.EXE with one function, at the address where PROG.EXE's function at 2A goes on after its call:
+    /// under PROG.EXE's segment and offset, or under the segment after it.
+    /// </summary>
+    public static byte[] OtherWithAFunctionAfterACall(bool sameSegment) => Assemble(
+        [0x8C, 0xC8, 0x40],                   // 00 mov ax,cs; inc ax
+        [0x2E, 0xA3, 0x82, 0x00],             // 03 mov cs:[0082],ax
+        sameSegment
+            ? [0xE8, 0x2A, 0x00, 0x90, 0x90]  // 07 call 0034; nop; nop
+            : [0x2E, 0xFF, 0x1E, 0x80, 0x00], // 07 call far cs:[0080], the segment after this one at 0024
+        [0xCD, 0x20],                         // 0C int 20h
+        new byte[0x34 - 0x0E],
+        [0x43, (byte)(sameSegment ? 0xC3 : 0xCB)], // 34 inc bx; ret or retf
+        new byte[0x80 - 0x36],
+        [0x24, 0x00, 0x00, 0x00]);            // 80 the far pointer, whose segment 03 fills in
+
+    /// <summary>
     /// A program whose header asks for no extra memory, so DOS loads it at the end of the memory block
     /// and nothing over the start of it, where PROG.EXE was. It then puts a RETF at the address of the
     /// function that PROG.EXE never runs and calls it.
@@ -130,7 +146,8 @@ internal sealed class ChildProgram : IDisposable {
     /// Whether the two programs' functions at 2A start with the same instruction. The generator then has one
     /// method for both, and otherwise one for each.
     /// </param>
-    public ChildProgram(bool startsProgram = true, bool sameFirstInstruction = false) {
+    /// <param name="other">The code of OTHER.EXE, in place of the one above.</param>
+    public ChildProgram(bool startsProgram = true, bool sameFirstInstruction = false, byte[]? other = null) {
         byte[] menu = new byte[0xA0];
         Menu.CopyTo(menu, 0);
         menu[0x62] = 0x68; // the command tail at 0068: empty
@@ -143,7 +160,7 @@ internal sealed class ChildProgram : IDisposable {
         program[0x13] = 0x20;
         File.WriteAllBytes(Path.Join(Fixture.Installed, "MENU.EXE"), SyntheticProgram.BuildExecutable(menu));
         File.WriteAllBytes(Path.Join(Fixture.Installed, "PROG.EXE"), SyntheticProgram.BuildExecutable(program));
-        File.WriteAllBytes(Path.Join(Fixture.Installed, "OTHER.EXE"), SyntheticProgram.BuildExecutable(Other(sameFirstInstruction)));
+        File.WriteAllBytes(Path.Join(Fixture.Installed, "OTHER.EXE"), SyntheticProgram.BuildExecutable(other ?? Other(sameFirstInstruction)));
         File.WriteAllBytes(Path.Join(Fixture.Installed, "HIGH.EXE"), SyntheticProgram.BuildExecutable(High, extraParagraphs: (0, 0), stackPointer: 0xA0));
         File.WriteAllBytes(Path.Join(Fixture.Installed, "SWAP.EXE"), SyntheticProgram.BuildExecutable(Swap, stackPointer: 0x100));
         byte[] big = new byte[0x1000];

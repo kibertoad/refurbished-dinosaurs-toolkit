@@ -44,6 +44,21 @@ public sealed class ChildProgramTests {
         Assert.Equal("none", rows["ran_into"]["lift"]);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnotherProgramsFunctionWhereACallReturnsIsNoJump(bool sameSegment) {
+        using ChildProgram game = new(other: ChildProgram.OtherWithAFunctionAfterACall(sameSegment));
+        (int record, _, string recordError) = game.Run("record");
+        Assert.Equal((0, ""), (record, recordError));
+        (int check, _, string checkError) = game.Run("check");
+        Assert.Equal((0, ""), (check, checkError));
+        Dictionary<string, string> caller = SyntheticProgram.ReadTsv(Path.Join(game.Fixture.Reports, "functions.tsv"))
+            .Single(row => row["start"] == SyntheticProgram.CallerStart);
+        Assert.Equal("", caller["first difference"]);
+        Assert.Equal(("2", "2"), (caller["cases"], caller["agree"]));
+    }
+
     [Fact]
     public void AProgramThatGetsTheSameMemoryBlockIsNotTakenForTheCheckedOne() {
         using ChildProgram game = new();

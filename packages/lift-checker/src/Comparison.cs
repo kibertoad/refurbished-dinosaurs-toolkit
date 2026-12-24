@@ -2,6 +2,8 @@ namespace RefurbishedDinosaurs.LiftChecker;
 
 using System.Globalization;
 
+using Spice86.Core.Emulator.InterruptHandlers.Dos.Ems;
+
 /// <summary>
 /// Compares the event logs of a case's two copies, with the rules of the generated-code checker
 /// design (doc/generatedCodeChecker.md on kibertoad/Spice86#1, section 4.7) where they fit the protocol.
@@ -117,6 +119,43 @@ internal sealed class Comparison {
         if (frameDifferences > 0 && frameOnlyAsNote) {
             Notes.Add($"memory at the end differs in {frameDifferences} bytes of the frame region");
         }
+    }
+
+    /// <summary>
+    /// Compares the EMS driver at the end, for copies whose writes went past the kept events: a page they
+    /// wrote and then unmapped is not in the memory <see cref="CompareMemory"/> compares.
+    /// </summary>
+    public void CompareExpandedMemory(EmsState original, EmsState lifted) {
+        // A state numbers its pages in the order the handles and the page map name them, so equal
+        // allocations and maps give equal numbers.
+        bool sameLayout = original.Pages.Length == lifted.Pages.Length
+            && original.PageFrame.SequenceEqual(lifted.PageFrame)
+            && original.SavedPageMap.SequenceEqual(lifted.SavedPageMap)
+            && original.Handles.Length == lifted.Handles.Length
+            && original.Handles.Zip(lifted.Handles).All(pair => pair.First.HandleNumber == pair.Second.HandleNumber
+                && pair.First.Name == pair.Second.Name && pair.First.SavedPageMap == pair.Second.SavedPageMap
+                && pair.First.LogicalPages.SequenceEqual(pair.Second.LogicalPages));
+        if (!sameLayout) {
+            Difference ??= "the EMS driver's handles or page map differ at the end";
+            return;
+        }
+        for (int page = 0; page < original.Pages.Length; page++) {
+            ReadOnlySpan<byte> a = original.Pages[page].Content.Span;
+            ReadOnlySpan<byte> b = lifted.Pages[page].Content.Span;
+            int offset = a.CommonPrefixLength(b);
+            // The state leaves out the zeros at the end of a page, so equal beginnings can have other lengths.
+            while (offset < Math.Max(a.Length, b.Length) && ByteAt(a, offset) == ByteAt(b, offset)) {
+                offset++;
+            }
+            if (offset < Math.Max(a.Length, b.Length)) {
+                EmmHandleState? owner = original.Handles.FirstOrDefault(handle => handle.LogicalPages.Contains(page));
+                string name = owner is null ? "an EMS page of no handle" : $"page {owner.LogicalPages.IndexOf(page)} of EMS handle {owner.HandleNumber}";
+                Difference ??= $"{name} differs at the end at {offset:X4}: {ByteAt(a, offset):X2}/{ByteAt(b, offset):X2}";
+                return;
+            }
+        }
+
+        static byte ByteAt(ReadOnlySpan<byte> content, int offset) => offset < content.Length ? content[offset] : (byte)0;
     }
 
     private static List<(uint Address, byte Value)> Writes(List<string> events, ref int index) {
