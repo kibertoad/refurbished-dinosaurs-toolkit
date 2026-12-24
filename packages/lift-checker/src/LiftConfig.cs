@@ -14,7 +14,7 @@ internal sealed class LiftConfig {
     /// <summary>The inventory's path under coverage/&lt;build&gt;/ without .tsv, such as @CD/MAIN.EXE.</summary>
     public required string InventoryFile { get; init; }
 
-    /// <summary>The SHA-256 of <see cref="StartProgram"/>, in lower-case hex; the run refuses any other file.</summary>
+    /// <summary>The SHA-256 of <see cref="ProgramUnderCheck"/>, in lower-case hex; the run refuses any other file.</summary>
     public required string Sha256 { get; init; }
 
     /// <summary>The segment the inventory's MZ notation loads the image at (Ghidra's default is 1000).</summary>
@@ -25,6 +25,18 @@ internal sealed class LiftConfig {
 
     /// <summary>The program to start, relative to the C: folder.</summary>
     public required string StartProgram { get; init; }
+
+    /// <summary>
+    /// The program the inventory covers, relative to the C: folder, when <see cref="StartProgram"/> is
+    /// another one that starts it through DOS. Null when the two are the same.
+    /// </summary>
+    public string? CheckedProgram { get; init; }
+
+    /// <summary>The SHA-256 of <see cref="StartProgram"/>, required with <see cref="CheckedProgram"/>.</summary>
+    public string? StartProgramSha256 { get; init; }
+
+    /// <summary>The drive letter the CD image given with --cd is mounted at, or null for a run without a CD.</summary>
+    public string? CdDrive { get; init; }
 
     /// <summary>Spice86 options added to the ones the tool always gives.</summary>
     public string[] Spice86Arguments { get; init; } = [];
@@ -63,8 +75,17 @@ internal sealed class LiftConfig {
                 throw new InvalidDataException($"{path}: the input step at cycle {step.Cycle} {problem}");
             }
         }
+        if ((config.CheckedProgram is null) != (config.StartProgramSha256 is null)) {
+            throw new InvalidDataException($"{path}: checkedProgram and startProgramSha256 need each other");
+        }
+        if (config.CdDrive is { } drive && (drive.Length != 1 || char.ToUpperInvariant(drive[0]) is < 'D' or > 'Z')) {
+            throw new InvalidDataException($"{path}: cdDrive is '{drive}', not a letter from D to Z");
+        }
         return config;
     }
+
+    /// <summary>The program the inventory covers, relative to the C: folder.</summary>
+    public string ProgramUnderCheck => CheckedProgram ?? StartProgram;
 
     public ushort InventorySegment => Convert.ToUInt16(InventoryLoadSegment, 16);
 

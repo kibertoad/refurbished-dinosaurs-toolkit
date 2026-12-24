@@ -52,10 +52,12 @@ itself.
 `--game-dir` is the restoration's `GAME_DIR`. `--repository` is the restoration's checkout and
 defaults to the current directory; the inventory is `coverage/<build>/<inventoryFile>.tsv` in it,
 with its `.provenance.tsv` beside it. `--installed` is an installation of the game, which goes on
-C: as the config says.
+C: as the config says. `--cd` is a CD image (`.cue` or `.iso`), which `record` and `check` mount at the
+config's `cdDrive` before the program's first instruction. The checker only reads it, and does not
+check its hash.
 
 Exit codes: 0 when the command finished, 1 when it failed (a missing or malformed file, an
-executable whose SHA-256 is not the config's, generated code that is not at the `AsmExact` level or does
+executable whose SHA-256 is not the config's, a `checkedProgram` that never ran, generated code that is not at the `AsmExact` level or does
 not compile, a program Spice86 could not start or run on), 2 for a usage error.
 
 ### record
@@ -67,6 +69,13 @@ with no window, no debugger servers, no sound output and Spice86's cycle clock
 input script, each key and mouse event at a fixed cycle through Spice86's input hub. It puts an
 execution breakpoint at the entry of every function in the inventory, mapped to where Spice86
 loaded the image (the CS the program starts with less the MZ header's initial CS).
+
+When the config has a `checkedProgram`, the breakpoints go in when DOS loads that program from C:, at
+the segment DOS loads it at. Its SHA-256 is checked again then, since the programs before it can have
+written to the file. Programs that one parent starts in turn are loaded at the same address, so an
+entry counts only while the checked program is in memory. A call open when the program exits is
+dropped. Loads of the program at another segment than its first one are counted and not recorded.
+`record` fails when the program never ran, and lists the programs DOS loaded.
 
 For the first `casesPerFunction` calls of each function, preferring calls whose registers differ
 from the calls already kept, it saves a case in `GAME_DIR/lift/cases/<file>/<start>/<n>/`: the
@@ -88,7 +97,10 @@ code that is not at the `AsmExact` level. The lift states are therefore about th
 `--work/dump`, and the generated C# in it is copied to `GAME_DIR/lift/generated/<file>/`, so the
 cases and the generated code come from the same run. Beside the code, `lift-provenance.json` names
 the Spice86 that generated it, the checker that recorded it, and the build and SHA-256 of the
-program. Two builds whose configs name the same `inventoryFile` share these folders, so `check` and
+program. For a `checkedProgram` it also has the segment it ran at and the inventory functions that
+ran, and Spice86's `manifest.json` is kept beside it. The generated code then holds every program of
+the run, and a function the checked program did not run gets no method, even when another program had
+a function at its address. Two builds whose configs name the same `inventoryFile` share these folders, so `check` and
 `inventory` refuse files that another build's record or check left there. `record` deletes the last record's
 cases and generated code before the run, and fails when Spice86 generated no code from it.
 
@@ -212,7 +224,7 @@ whose SHA-256 is not the config's.
 |---|---|
 | `build` | The build ID, such as `BLD-CD-EN-1.0`. |
 | `inventoryFile` | The inventory's path under `coverage/<build>/` without `.tsv`, such as `@CD/GAME.EXE`. |
-| `sha256` | The SHA-256 of `startProgram`, in lower-case hex. |
+| `sha256` | The SHA-256 of the program the inventory covers, in lower-case hex: `checkedProgram`, or `startProgram` without one. |
 | `inventoryLoadSegment` | The segment, in hex, that the inventory's MZ notation loads the image at (Ghidra's default is `1000`). |
 | `driveC.foldersFrom` | A folder of `GAME_DIR` whose subfolders are copied to C:. |
 | `driveC.skipFolders` | Subfolders of `foldersFrom` that are not copied. |
@@ -220,6 +232,9 @@ whose SHA-256 is not the config's.
 | `driveC.installationTo` | Where the `--installed` folder goes on C:. |
 | `driveC.installationFiles` | Files copied from inside the installation, `from` relative to it, `to` relative to C:. |
 | `startProgram` | The program to start, relative to C:. |
+| `checkedProgram` | The program the inventory covers, relative to C:, when `startProgram` starts it through DOS (`INT 21h`, `AH=4Bh`). It must be an EXE on C:. |
+| `startProgramSha256` | The SHA-256 of `startProgram`, required with `checkedProgram`. |
+| `cdDrive` | The drive letter for the image given with `--cd`, from `D` to `Z`. |
 | `spice86Arguments` | Spice86 options added to the ones the checker always gives, such as `["--SbType", "Sb16"]`. |
 | `instructionTimeScale` | Emulated cycles per emulated second (default 20,000,000). |
 | `clockStartTime` | The emulated clock's start, so the dates the program reads repeat (default `1995-06-01T12:00:00Z`). |
@@ -236,8 +251,11 @@ show, and prints the list:
 
 - memory writes are compared by byte, so the width of a write is not compared;
 - device state that Spice86 keeps in C# objects other than the PIC and the PIT (VGA, DMA, Sound
-  Blaster, mouse driver, XMS driver, DOS beyond its open files) is not put back to the recorded
-  call's state, though Spice86 can capture it;
+  Blaster, mouse driver, XMS and EMS drivers, CD drive, DOS beyond its open files) is not put back to the recorded
+  call's state, though Spice86 can capture all of it but the CD drive. A copy
+  starts with what the copies before it left, so a function that allocates EMS pages, reads mapped
+  ones or asks the CD drive for its status can be reported as disagreeing when its lifted code is
+  right;
 - file contents on C: are not put back to the recorded call's state: the check starts from a new
   copy of the run's C: folder, and a file one copy writes stays written for the copies after it.
 

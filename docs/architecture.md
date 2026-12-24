@@ -184,7 +184,8 @@ The lift checker for real-mode DOS programs that Spice86 runs and lifts, as a .N
 
 - `record` runs the program in Spice86 in-process, headless and on Spice86's cycle clock, plays a
   scripted input by cycle and saves cases at the entries of the inventory's functions; Spice86
-  generates the C# from the same run.
+  generates the C# from the same run. The program can be one that another program of the game
+  starts, and a CD image can be mounted.
 - `check` runs each case as the original's code and as the function's generated method, with
   hardware interrupts held, device state restored and port reads replayed, and compares the two
   copies' events, memory and registers.

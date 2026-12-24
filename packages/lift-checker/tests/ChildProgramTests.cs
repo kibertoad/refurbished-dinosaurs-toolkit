@@ -1,0 +1,100 @@
+namespace RefurbishedDinosaurs.LiftChecker.Tests;
+
+using Xunit;
+
+/// <summary>Runs with the end-to-end tests in one collection: the checker keeps the case it runs in a static field.</summary>
+[Collection("Spice86")]
+public sealed class ChildProgramTests {
+    [Fact]
+    public void AProgramAnotherOneStartsIsRecordedAndCheckedWithoutTheOtherProgramsCode() {
+        using ChildProgram game = new();
+        (int record, _, string recordError) = game.Run("record");
+        Assert.Equal((0, ""), (record, recordError));
+        GeneratedProvenance provenance = Revisions.ReadGenerated(game.Fixture.Generated);
+        Assert.NotNull(provenance.LoadSegment);
+        Assert.Equal(["1000:0000", SyntheticProgram.FunctionStart, SyntheticProgram.CallerStart], provenance.EnteredFunctions!);
+        // OTHER.EXE's function at this address ran while PROG.EXE was not in memory.
+        Assert.False(Directory.Exists(Path.Join(game.Fixture.GameDir, "lift", "cases", "PROG.EXE", "1000_0026")));
+        // PROG.EXE exits inside its main function, and the call does not stay open for the next program.
+        Assert.False(Directory.Exists(Path.Join(game.Fixture.GameDir, "lift", "cases", "PROG.EXE", "1000_0000")));
+
+        (int check, _, string checkError) = game.Run("check");
+        Assert.Equal((0, ""), (check, checkError));
+        Dictionary<string, Dictionary<string, string>> functions =
+            SyntheticProgram.ReadTsv(Path.Join(game.Fixture.Reports, "functions.tsv")).ToDictionary(row => row["start"]);
+        foreach (string start in new[] { SyntheticProgram.FunctionStart, SyntheticProgram.CallerStart }) {
+            Assert.Equal((start, ""), (start, functions[start]["first difference"]));
+            Assert.NotEqual("0", functions[start]["cases"]);
+            Assert.Equal(functions[start]["cases"], functions[start]["agree"]);
+        }
+        Assert.Equal("2", functions[SyntheticProgram.FunctionStart]["reached"]);
+        Assert.Equal("", functions["1000:0026"]["method"]);
+        Assert.All(SyntheticProgram.ReadTsv(Path.Join(game.Fixture.Reports, "cases.tsv")), row => Assert.Equal("as recorded", row["replay"]));
+
+        Assert.Equal(0, game.Fixture.Run("inventory").Exit);
+        Dictionary<string, Dictionary<string, string>> rows = SyntheticProgram.ReadTsv(game.Fixture.InventoryPath).ToDictionary(row => row["name"]);
+        Assert.Equal("lifted", rows["double_it"]["lift"]);
+        Assert.Equal("none", rows["never_generated"]["lift"]);
+    }
+
+    [Fact]
+    public void RecordFailsWhenTheCheckedProgramIsNeverStarted() {
+        using ChildProgram game = new(startsProgram: false);
+        (int exit, _, string error) = game.Run("record");
+        Assert.Equal(1, exit);
+        Assert.Contains("never started PROG.EXE", error);
+        Assert.Contains("OTHER.EXE", error);
+        Assert.False(Directory.Exists(game.Fixture.Generated));
+    }
+
+    [Fact]
+    public void TheProgramFindsNoCdWithoutOne() {
+        // MENU.EXE asks for the drive first, so the run above proves the mount: without it, nothing starts.
+        using ChildProgram game = new();
+        game.WriteConfig(cdDrive: null);
+        (int exit, _, string error) = game.Fixture.Run("record");
+        Assert.Equal(1, exit);
+        Assert.Contains("never started PROG.EXE", error);
+    }
+
+    [Fact]
+    public void ACdImageAndTheConfigsDriveNeedEachOther() {
+        using ChildProgram game = new();
+        Directory.CreateDirectory(game.Fixture.Generated);
+        (int withoutImage, _, string imageError) = game.Fixture.Run("record");
+        Assert.Equal(1, withoutImage);
+        Assert.Contains("give --cd", imageError);
+        (int missing, _, string missingError) = game.Fixture.Run("record", "--cd", Path.Join(game.Fixture.Root, "none.iso"));
+        Assert.Equal(1, missing);
+        Assert.Contains("does not exist", missingError);
+        game.WriteConfig(cdDrive: null);
+        (int withoutDrive, _, string driveError) = game.Run("record");
+        Assert.Equal(1, withoutDrive);
+        Assert.Contains("--cd needs a cdDrive", driveError);
+        // Refused before the last record was deleted.
+        Assert.True(Directory.Exists(game.Fixture.Generated));
+    }
+
+    [Theory]
+    [InlineData("C")]
+    [InlineData("DE")]
+    [InlineData("1")]
+    public void ACdDriveThatIsNoFreeLetterIsRefused(string drive) {
+        using ChildProgram game = new();
+        game.WriteConfig(cdDrive: drive);
+        (int exit, _, string error) = game.Run("record");
+        Assert.Equal(1, exit);
+        Assert.Contains("not a letter from D to Z", error);
+    }
+
+    [Fact]
+    public void TheStartProgramNeedsItsOwnHash() {
+        using ChildProgram game = new();
+        game.WriteConfig(withStartSha256: false);
+        Assert.Contains("need each other", game.Run("record").Error);
+        game.WriteConfig(startSha256: new string('0', 64));
+        (int exit, _, string error) = game.Run("record");
+        Assert.Equal(1, exit);
+        Assert.Contains("MENU.EXE has SHA-256", error);
+    }
+}

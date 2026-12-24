@@ -5,6 +5,7 @@ using System.Reflection;
 using Spice86.Core.Emulator.CPU;
 using Spice86.Core.Emulator.Devices.Video;
 using Spice86.Core.Emulator.Devices.Input.Keyboard;
+using Spice86.Core.Emulator.ReverseEngineer.CfgCodeGeneration.Model;
 using Spice86.Core.Emulator.VM;
 using Spice86.Core.Emulator.VM.Breakpoint;
 using Spice86.Shared.Emulator.Keyboard;
@@ -30,8 +31,12 @@ internal sealed class Recorder {
     private readonly Dictionary<uint, List<OpenCase>> _openByReturn = [];
     private readonly List<OpenCase> _open = [];
     private EmulatorSession _session = null!;
+
+    /// <summary>The program under check when the started program starts it, or null when they are the same.</summary>
+    private CheckedProgram? _program;
     private int _saved;
     private int _abandoned;
+    private int _endedWithProgram;
 
     public Recorder(LiftConfig config, LiftPaths paths, string? framesDirectory) {
         _config = config;
@@ -39,7 +44,8 @@ internal sealed class Recorder {
         _framesDirectory = framesDirectory;
     }
 
-    public void Run(string installed, string work) {
+    public void Run(string installed, string work, string? cdImage = null) {
+        EmulatorSession.CheckCd(_config, cdImage);
         // Refuses a program with another hash, before anything of the last record is deleted.
         string driveC = EmulatorSession.PrepareDriveC(_config, _paths.GameDir, installed, work, "c");
         string dump = Path.Join(work, "dump");
@@ -55,21 +61,28 @@ internal sealed class Recorder {
         if (Directory.Exists(generated)) {
             Directory.Delete(generated, recursive: true);
         }
-        using EmulatorSession session = EmulatorSession.Create(_config, driveC, dump);
+        using EmulatorSession session = EmulatorSession.Create(_config, driveC, dump, cdImage);
         _session = session;
         Machine machine = session.Machine;
-        Console.WriteLine($"load segment {session.Map.LoadSegment:X4}");
-
         PortTap tap = PortTap.Install(machine.IoPortDispatcher);
         tap.OnRead = OnPortRead;
 
         Inventory inventory = Inventory.Load(_paths.InventoryPath(_config));
-        foreach (InventoryRow row in inventory.Rows) {
-            (ushort segment, ushort offset) = row.StartAddress;
-            uint linear = session.Map.ToRunLinear(segment, offset);
-            _functionsByLinear[linear] = row;
-            machine.EmulatorBreakpointsManager.ToggleBreakPoint(
-                new AddressBreakPoint(BreakPointType.CPU_EXECUTION_ADDRESS, linear, (_, _) => OnEntry(row), false), true);
+        if (session.Map is { } map) {
+            WatchEntries(inventory, map);
+        } else {
+            // An unusable address fails here, and not when the program is loaded.
+            foreach (InventoryRow row in inventory.Rows) {
+                _ = row.StartAddress;
+            }
+            CheckedProgram program = new(_config, session);
+            _program = program;
+            program.Follow(first => {
+                EndOpenCalls();
+                if (first) {
+                    WatchEntries(inventory, program.Map!);
+                }
+            });
         }
         foreach (InputStep step in _config.Input) {
             machine.EmulatorBreakpointsManager.ToggleBreakPoint(
@@ -83,12 +96,55 @@ internal sealed class Recorder {
 
         session.Injection.HeadlessModeStart();
 
+        if (_program is { } followed) {
+            if (followed.Problem is { } problem) {
+                throw new InvalidDataException(problem);
+            }
+            if (followed.Map is null) {
+                throw new InvalidDataException(
+                    $"the run ended at cycle {machine.CpuState.Cycles} and never started {_config.CheckedProgram}; DOS loaded: {followed.LoadedPrograms}");
+            }
+            Console.WriteLine($"calls dropped because {_config.CheckedProgram} ended during them {_endedWithProgram}, loads of it at another segment, which are not recorded, {followed.LoadsElsewhere}");
+        }
         int reached = _cases.Count(entry => entry.Value.Saved > 0);
         Console.WriteLine($"cycles {machine.CpuState.Cycles}, functions with cases {reached}, cases {_saved}, calls dropped for reading ports more than {MaximumPortReads} times {_abandoned}, calls still open at the end {_open.Count}");
         CopyGeneratedProject(dump);
     }
 
+    private void WatchEntries(Inventory inventory, AddressMap map) {
+        Console.WriteLine($"load segment {map.LoadSegment:X4}");
+        foreach (InventoryRow row in inventory.Rows) {
+            (ushort segment, ushort offset) = row.StartAddress;
+            uint linear = map.ToRunLinear(segment, offset);
+            _functionsByLinear[linear] = row;
+            _session.Machine.EmulatorBreakpointsManager.ToggleBreakPoint(
+                new AddressBreakPoint(BreakPointType.CPU_EXECUTION_ADDRESS, linear, (_, _) => OnEntry(row), false), true);
+        }
+    }
+
+    /// <summary>
+    /// False when the program under check is not in memory, so the code at its addresses is another
+    /// program's. The calls open when it ended never return, and are dropped.
+    /// </summary>
+    private bool IsProgramLoaded() {
+        if (_program is null || _program.IsLoaded) {
+            return true;
+        }
+        EndOpenCalls();
+        return false;
+    }
+
+    private void EndOpenCalls() {
+        _endedWithProgram += _open.Count;
+        for (int i = _open.Count - 1; i >= 0; i--) {
+            Drop(_open[i]);
+        }
+    }
+
     private void OnEntry(InventoryRow row) {
+        if (!IsProgramLoaded()) {
+            return;
+        }
         State state = _session.Machine.CpuState;
         if (!_cases.TryGetValue(row.Start, out FunctionCases? cases)) {
             cases = new FunctionCases();
@@ -140,7 +196,7 @@ internal sealed class Recorder {
 
     private void OnReturnCandidate(uint linear) {
         List<OpenCase> list = _openByReturn[linear];
-        if (list.Count == 0) {
+        if (list.Count == 0 || !IsProgramLoaded()) {
             return;
         }
         State state = _session.Machine.CpuState;
@@ -194,7 +250,7 @@ internal sealed class Recorder {
     }
 
     private void OnPortRead(PortAccess access) {
-        if (_open.Count == 0) {
+        if (_open.Count == 0 || !IsProgramLoaded()) {
             return;
         }
         int depth = Depth;
@@ -213,12 +269,16 @@ internal sealed class Recorder {
 
     /// <summary>Stops following a call that will not be saved, so it costs nothing more.</summary>
     private void Abandon(OpenCase open) {
+        Drop(open);
+        _abandoned++;
+    }
+
+    private void Drop(OpenCase open) {
         foreach (List<OpenCase> list in _openByReturn.Values) {
             list.Remove(open);
         }
         _open.Remove(open);
         _cases[open.Function].Open--;
-        _abandoned++;
     }
 
     private int Depth => _session.Machine.CfgCpu.ExecutionContextManager.CurrentExecutionContext.Depth;
@@ -267,7 +327,13 @@ internal sealed class Recorder {
         foreach (string file in Directory.GetFiles(project, "*.cs")) {
             File.Copy(file, Path.Join(target, Path.GetFileName(file)));
         }
-        Revisions.WriteGenerated(target, _config);
+        if (_program?.Map is { } map) {
+            File.Copy(Path.Join(project, GeneratedCodeManifest.FileName), Path.Join(target, GeneratedCodeManifest.FileName));
+            Revisions.WriteGenerated(target, _config, map.LoadSegment.ToString("X4", System.Globalization.CultureInfo.InvariantCulture),
+                [.. _cases.Keys.Order(StringComparer.Ordinal)]);
+        } else {
+            Revisions.WriteGenerated(target, _config);
+        }
         Console.WriteLine($"generated code: {target}");
     }
 

@@ -11,7 +11,7 @@ using Spice86.Core.Emulator.VM;
 /// clock, with the game's executable loaded and stopped at its first instruction.
 /// </summary>
 internal sealed class EmulatorSession : IDisposable {
-    private EmulatorSession(Spice86DependencyInjection injection, Configuration configuration, AddressMap map, string driveC) {
+    private EmulatorSession(Spice86DependencyInjection injection, Configuration configuration, AddressMap? map, string driveC) {
         Injection = injection;
         Configuration = configuration;
         Map = map;
@@ -21,7 +21,9 @@ internal sealed class EmulatorSession : IDisposable {
     public Spice86DependencyInjection Injection { get; }
     public Configuration Configuration { get; }
     public Machine Machine => Injection.Machine;
-    public AddressMap Map { get; }
+
+    /// <summary>The inventory's addresses in the started program, or null when the config checks a program it starts.</summary>
+    public AddressMap? Map { get; }
     public string DriveC { get; }
 
     /// <summary>
@@ -53,6 +55,7 @@ internal sealed class EmulatorSession : IDisposable {
             CopyFile(Path.Join(installed, copy.From), Path.Join(partial, copy.To));
         }
         VerifyProgram(config, partial);
+        VerifyStartProgram(config, partial);
         if (Directory.Exists(driveC)) {
             DeleteDirectory(driveC);
         }
@@ -60,10 +63,30 @@ internal sealed class EmulatorSession : IDisposable {
         return driveC;
     }
 
-    /// <summary>Creates the machine. <paramref name="recordedDataDirectory"/> receives Spice86's dump when the run ends.</summary>
-    public static EmulatorSession Create(LiftConfig config, string driveC, string recordedDataDirectory) {
+    /// <summary>
+    /// Refuses a CD image the config has no drive for, a config whose drive got no image, and an image
+    /// that does not exist. Checked before a command deletes or copies anything.
+    /// </summary>
+    public static void CheckCd(LiftConfig config, string? cdImage) {
+        if ((config.CdDrive is null) != (cdImage is null)) {
+            throw new InvalidDataException(cdImage is null
+                ? $"the config mounts a CD at {config.CdDrive}: and needs its image: give --cd"
+                : "--cd needs a cdDrive in the config");
+        }
+        if (cdImage is not null && !File.Exists(cdImage)) {
+            throw new FileNotFoundException($"the CD image {cdImage} does not exist");
+        }
+    }
+
+    /// <summary>
+    /// Creates the machine, with <paramref name="cdImage"/> at the config's CD drive.
+    /// <paramref name="recordedDataDirectory"/> receives Spice86's dump when the run ends.
+    /// </summary>
+    public static EmulatorSession Create(LiftConfig config, string driveC, string recordedDataDirectory, string? cdImage = null) {
+        CheckCd(config, cdImage);
         string executable = Path.Join(driveC, config.StartProgram);
         byte[] image = VerifyProgram(config, driveC);
+        VerifyStartProgram(config, driveC);
         Directory.CreateDirectory(recordedDataDirectory);
         List<string> arguments = [
             "--Exe", executable,
@@ -94,18 +117,38 @@ internal sealed class EmulatorSession : IDisposable {
             injection.Dispose();
             throw new InvalidDataException($"Spice86 could not start {executable}");
         }
+        if (cdImage is not null) {
+            try {
+                // The program is loaded but has not run yet, so it finds the drive from its first instruction on.
+                injection.Machine.Dos.MountImageAsCdRom(config.CdDrive![0], Path.GetFullPath(cdImage));
+            } catch {
+                injection.Dispose();
+                throw;
+            }
+        }
+        if (config.CheckedProgram is not null) {
+            return new EmulatorSession(injection, configuration, null, driveC);
+        }
         ushort startCs = injection.Machine.CpuState.CS;
         ushort loadSegment = (ushort)(startCs - AddressMap.ReadInitialCs(image));
         return new EmulatorSession(injection, configuration, new AddressMap(config.InventorySegment, loadSegment), driveC);
     }
 
-    /// <summary>Reads the program on C: and refuses it when its SHA-256 is not the config's.</summary>
-    public static byte[] VerifyProgram(LiftConfig config, string driveC) {
-        string executable = Path.Join(driveC, config.StartProgram);
+    /// <summary>Reads the program under check on C: and refuses it when its SHA-256 is not the config's.</summary>
+    public static byte[] VerifyProgram(LiftConfig config, string driveC) => Verify(driveC, config.ProgramUnderCheck, config.Sha256);
+
+    private static void VerifyStartProgram(LiftConfig config, string driveC) {
+        if (config.StartProgramSha256 is { } sha256) {
+            Verify(driveC, config.StartProgram, sha256);
+        }
+    }
+
+    private static byte[] Verify(string driveC, string program, string expected) {
+        string executable = Path.Join(driveC, program);
         byte[] image = File.ReadAllBytes(executable);
         string sha256 = Convert.ToHexStringLower(SHA256.HashData(image));
-        if (sha256 != config.Sha256) {
-            throw new InvalidDataException($"{executable} has SHA-256 {sha256}, not the config's {config.Sha256}");
+        if (sha256 != expected) {
+            throw new InvalidDataException($"{executable} has SHA-256 {sha256}, not the config's {expected}");
         }
         return image;
     }

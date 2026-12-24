@@ -11,6 +11,8 @@ using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Emit;
 
+using Spice86.Core.Emulator.ReverseEngineer.CfgCodeGeneration.Model;
+
 /// <summary>One generated method that stands for a function of the original.</summary>
 internal sealed record GeneratedFunction(string Method, ushort Segment, ushort Offset);
 
@@ -121,6 +123,31 @@ internal sealed partial class GeneratedCode {
         image.Position = 0;
         Assembly assembly = AssemblyLoadContext.Default.LoadFromStream(image);
         return new GeneratedCode(assembly, functions, redirectedReturns);
+    }
+
+    /// <summary>
+    /// The run addresses of the instructions the generator printed for each function, from the manifest
+    /// beside the code. The versions of a function whose code changed count as one function.
+    /// </summary>
+    public static Dictionary<(ushort Segment, ushort Offset), HashSet<uint>> PrintedInstructions(string directory) {
+        string path = Path.Join(directory, GeneratedCodeManifest.FileName);
+        if (!File.Exists(path)) {
+            throw new FileNotFoundException($"{path} is missing: run record again");
+        }
+        Dictionary<(ushort, ushort), HashSet<uint>> result = [];
+        foreach (AddressMapEntryManifest entry in GeneratedCodeManifest.FromJson(File.ReadAllText(path)).AddressMap) {
+            if (MethodName().Match(entry.Method) is not { Success: true } match) {
+                continue;
+            }
+            (ushort, ushort) function = (Convert.ToUInt16(match.Groups["segment"].Value, 16), Convert.ToUInt16(match.Groups["offset"].Value, 16));
+            if (!result.TryGetValue(function, out HashSet<uint>? addresses)) {
+                addresses = [];
+                result[function] = addresses;
+            }
+            (ushort segment, ushort offset) = Inventory.ParseAddress(entry.Address);
+            addresses.Add((uint)(segment * 16 + offset));
+        }
+        return result;
     }
 
     /// <summary>

@@ -247,7 +247,7 @@ internal sealed class SyntheticProgram : IDisposable {
         }
     }
 
-    private static byte[] BuildExecutable(byte[] program) {
+    internal static byte[] BuildExecutable(byte[] program) {
         byte[] code = new byte[0xA0];
         program.CopyTo(code, 0);
         int size = 0x20 + code.Length;
@@ -272,7 +272,7 @@ internal sealed class SyntheticProgram : IDisposable {
         return image;
     }
 
-    private static void CopyDirectory(string from, string to) {
+    internal static void CopyDirectory(string from, string to) {
         Directory.CreateDirectory(to);
         foreach (string file in Directory.GetFiles(from)) {
             File.Copy(file, Path.Join(to, Path.GetFileName(file)));

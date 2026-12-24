@@ -19,6 +19,7 @@ public sealed class RecordedProgram : IDisposable {
     public void Dispose() => Program.Dispose();
 }
 
+[Collection("Spice86")]
 public sealed class EndToEndTests(RecordedProgram recorded) : IClassFixture<RecordedProgram> {
     private readonly SyntheticProgram _program = recorded.Program;
 
