@@ -54,19 +54,26 @@ internal sealed class Checker {
         _paths = paths;
     }
 
-    public void Run(string installed, string work, string? only) {
+    public void Run(string installed, string work, string? only, string? cdImage = null) {
+        EmulatorSession.CheckCd(_config, cdImage);
         Inventory inventory = Inventory.Load(_paths.InventoryPath(_config));
         if (only is not null && inventory.Rows.All(row => row.Start != only)) {
             throw new ArgumentException($"{only} is not the start of a function in {inventory.Path}");
         }
         GeneratedProvenance provenance = Revisions.ReadGenerated(_paths.Generated(_config));
         GeneratedProvenance.RequireSameProgram(_paths.Generated(_config), provenance.Build, provenance.Sha256, _config, "record");
+        if ((_config.CheckedProgram is null) != (provenance.LoadSegment is null || provenance.EnteredFunctions is null)) {
+            throw new InvalidDataException(
+                $"{_paths.Generated(_config)} was recorded with another checkedProgram setting than the config's: run record again");
+        }
         // The record run's C: folder holds what the game wrote during that run; the check starts
         // from a new copy instead.
         string driveC = EmulatorSession.PrepareDriveC(_config, _paths.GameDir, installed, work, "check-c");
         Console.WriteLine("compiling the generated code");
         GeneratedCode code = GeneratedCode.Compile(_paths.Generated(_config));
-        using EmulatorSession session = EmulatorSession.Create(_config, driveC, Path.Join(work, "check-dump"));
+        using EmulatorSession session = EmulatorSession.Create(_config, driveC, Path.Join(work, "check-dump"), cdImage);
+        AddressMap map = session.Map ?? new AddressMap(_config.InventorySegment, Convert.ToUInt16(provenance.LoadSegment, 16));
+        IReadOnlyDictionary<string, int[]>? entered = provenance.EnteredFunctions;
         Machine machine = session.Machine;
         PortTap tap = PortTap.Install(machine.IoPortDispatcher);
         CaseRunner runner = new(machine, tap, _config.CycleLimitPerCase,
@@ -80,8 +87,10 @@ internal sealed class Checker {
 
         Dictionary<long, GeneratedFunction> generatedByLinear = [];
         foreach (GeneratedFunction function in code.Functions) {
-            generatedByLinear[session.Map.ToInventoryLinear(function.Segment, function.Offset)] = function;
+            generatedByLinear[map.ToInventoryLinear(function.Segment, function.Offset)] = function;
         }
+        Dictionary<string, HashSet<uint>>? printed =
+            _config.CheckedProgram is null ? null : GeneratedCode.PrintedInstructions(_paths.Generated(_config));
         List<FunctionReport> reports = [];
         StringBuilder caseLines = new("function\tcase\tresult\toriginal events\tlifted events\toriginal cycles\tlifted cycles\tfirst difference\tnotes\treplay\theld interrupts\n");
         foreach (InventoryRow row in inventory.Rows) {
@@ -90,7 +99,14 @@ internal sealed class Checker {
             }
             (ushort segment, ushort offset) = row.StartAddress;
             FunctionReport report = new() { Start = row.Start };
-            if (generatedByLinear.TryGetValue((long)segment * 16 + offset, out GeneratedFunction? generated)) {
+            // Of several programs' code, only a method at the function's own segment and offset can be its
+            // method, and only when the function ran: another program can have a method at the same address,
+            // also under another segment.
+            GeneratedFunction[] own = entered?.TryGetValue(row.Start, out int[]? ids) == true ? code.MethodsOf(map.ToRun(segment, offset), ids) : [];
+            GeneratedFunction? generated = entered is null
+                ? generatedByLinear.GetValueOrDefault((long)segment * 16 + offset)
+                : own.FirstOrDefault();
+            if (generated is not null) {
                 report.Method = generated.Method;
             }
             string caseRoot = Path.Join(_paths.Cases(_config), Inventory.Key(row.Start));
@@ -101,9 +117,16 @@ internal sealed class Checker {
             if (generated is null || caseDirectories.Length == 0) {
                 continue;
             }
-            (ushort runSegment, ushort runOffset) = session.Map.ToRun(segment, offset);
-            Func<int, Action> entry = helper.FunctionInformations[new SegmentedAddress(generated.Segment, generated.Offset)].FunctionOverride
+            (ushort runSegment, ushort runOffset) = map.ToRun(segment, offset);
+            // Of several methods at one address, the generated code registers only one.
+            Func<int, Action> entry = (entered is null
+                    ? helper.FunctionInformations[new SegmentedAddress(generated.Segment, generated.Offset)].FunctionOverride
+                    : GeneratedCode.EntryOf(helper, generated))
                 ?? throw new InvalidOperationException($"{generated.Method} has no override");
+            if (printed is not null) {
+                // The method that picks the version of changed code goes on in the other methods.
+                runner.OwnInstructions = [.. own.SelectMany(method => printed.GetValueOrDefault(method.Method) ?? [])];
+            }
             HashSet<(ushort, bool)> reached = [];
             BranchMap? branches = null;
             foreach (string directory in caseDirectories) {
@@ -113,7 +136,7 @@ internal sealed class Checker {
                     // Decode the body from the case's memory, the code as the run had it at the call;
                     // the machine still holds what the previous copy left.
                     runner.LoadRam(ram);
-                    branches = DecodeBranches(runner, row, session.Map);
+                    branches = DecodeBranches(runner, row, map);
                 }
                 report.Cases++;
                 CaseOutcome outcome =
@@ -147,7 +170,7 @@ internal sealed class Checker {
                     $"{string.Join(" | ", outcome.Original.HeldInterrupts)}\n");
             }
             if (branches is not null) {
-                FillCoverage(report, branches, reached, runSegment, session.Map);
+                FillCoverage(report, branches, reached, runSegment, map);
             }
             Console.WriteLine($"{row.Start} {report.Method}: {report.Agreeing}/{report.Cases} agree, branches {report.ReachedOutcomes}/{report.BranchOutcomes}"
                 + (report.CasesWithNotes == 0 ? "" : $", {report.CasesWithNotes} with notes")

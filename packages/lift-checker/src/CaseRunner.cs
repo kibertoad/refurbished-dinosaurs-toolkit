@@ -140,6 +140,16 @@ public sealed class CaseRunner : IServiceCallObserver {
     /// <summary>The run addresses at which a generated function starts.</summary>
     private readonly HashSet<uint> _functionEntries;
 
+    /// <summary>
+    /// The run addresses of the instructions printed in the generated methods of the function under
+    /// check, or null when the
+    /// generated code holds one program only. Several programs loaded at one address leave function
+    /// entries of one inside functions of another, where the code runs on from the instruction before. The
+    /// method also holds the code of a function that another program had at the same address, so an address
+    /// the code jumps to is another function's even when it is in here.
+    /// </summary>
+    internal HashSet<uint>? OwnInstructions { get; set; }
+
     /// <summary>The offsets a call returns to other than the address it pushes, by that address.</summary>
     private readonly IReadOnlyDictionary<(ushort Segment, ushort Offset), IReadOnlySet<ushort>> _redirectedReturns;
 
@@ -418,8 +428,10 @@ public sealed class CaseRunner : IServiceCallObserver {
         }
         bool resumed = _resumed;
         _resumed = false;
+        bool ranOn = false;
         if (_previous is { } previous) {
             bool fellThrough = cs == previous.NextCs && ip == previous.NextIp;
+            ranOn = fellThrough && previous.Class == InstructionClass.Other;
             if (previous.Class == InstructionClass.ConditionalBranch && previous.Segment == _target.Segment) {
                 _result.Branches.Add((previous.Offset, !fellThrough));
             }
@@ -431,6 +443,7 @@ public sealed class CaseRunner : IServiceCallObserver {
             }
         }
         if ((_previous is not null || resumed) && _functionEntries.Contains((uint)(cs * 16 + ip))
+            && !(ranOn && OwnInstructions?.Contains((uint)(cs * 16 + ip)) == true)
             && (cs != _target.Segment || ip != _target.Offset)) {
             // The function's own code went on into another function without a call, which the
             // generated code does as a jump to that function's method. The rest of the case is that

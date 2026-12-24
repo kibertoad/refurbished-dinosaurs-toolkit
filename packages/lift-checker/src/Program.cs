@@ -7,14 +7,15 @@ namespace RefurbishedDinosaurs.LiftChecker;
 internal static class Program {
     private const string Usage = """
         Usage:
-          dinorefurb-lift record --config <file> --game-dir <dir> --installed <dir> --work <dir> [--frames <dir>] [--repository <dir>]
-          dinorefurb-lift check --config <file> --game-dir <dir> --installed <dir> --work <dir> [--function SSSS:OOOO] [--repository <dir>]
+          dinorefurb-lift record --config <file> --game-dir <dir> --installed <dir> --work <dir> [--cd <image>] [--frames <dir>] [--repository <dir>]
+          dinorefurb-lift check --config <file> --game-dir <dir> --installed <dir> --work <dir> [--cd <image>] [--function SSSS:OOOO] [--repository <dir>]
           dinorefurb-lift inventory --config <file> --game-dir <dir> [--repository <dir>]
           dinorefurb-lift version
 
         --repository is the restoration's checkout (default: the current directory); the inventory is
         coverage/<build>/<inventoryFile>.tsv in it. Cases, the generated code and the reports go to
-        <game-dir>/lift/; the run's C: folder and Spice86's dump go to --work.
+        <game-dir>/lift/; the run's C: folder and Spice86's dump go to --work. --cd is the CD image
+        (.cue, .iso) for the config's cdDrive, and is only read.
         """;
 
     public static int Main(string[] args) => Run(args, Console.Out, Console.Error);
@@ -31,8 +32,8 @@ internal static class Program {
             return 0;
         }
         string[]? known = args[0] switch {
-            "record" => ["config", "game-dir", "installed", "work", "frames", "repository"],
-            "check" => ["config", "game-dir", "installed", "work", "function", "repository"],
+            "record" => ["config", "game-dir", "installed", "work", "cd", "frames", "repository"],
+            "check" => ["config", "game-dir", "installed", "work", "cd", "function", "repository"],
             "inventory" => ["config", "game-dir", "repository"],
             _ => null,
         };
@@ -55,11 +56,11 @@ internal static class Program {
             switch (args[0]) {
                 case "record":
                     new Recorder(config, paths, options.GetValueOrDefault("frames"))
-                        .Run(Required(options, "installed"), Required(options, "work"));
+                        .Run(Required(options, "installed"), Required(options, "work"), options.GetValueOrDefault("cd"));
                     break;
                 case "check":
                     new Checker(config, paths)
-                        .Run(Required(options, "installed"), Required(options, "work"), options.GetValueOrDefault("function"));
+                        .Run(Required(options, "installed"), Required(options, "work"), options.GetValueOrDefault("function"), options.GetValueOrDefault("cd"));
                     break;
                 default:
                     InventoryUpdate.Run(config, paths, output);
