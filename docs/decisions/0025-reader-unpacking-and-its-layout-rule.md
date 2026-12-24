@@ -28,14 +28,16 @@ Two parts of the request were not taken:
 
 1. Unpacking belongs to the executable reader, which owns executable-format parsing. It decodes
    the packer's format itself and never runs the decompressor in the file. It reads that
-   decompressor's header words and relocation table and nothing of its code.
+   decompressor's header words and relocation table and nothing of its code, apart from comparing it
+   with the sequences that recognize a packer.
 2. The reader writes the unpacked file by a numbered layout rule, given in the bounded evidence
    reporter guide. The `unpack` report names the rule in `layout`, and `tool` gives the reader's
    package name and version. Header fields the packed file does not supply are set by the rule,
    and the report names them in `setByLayout`; they are never presented as the original values.
 3. A change to the layout rule increments `UNPACK_LAYOUT` and ships as a major release of the
    reader, since it changes the `xxh3` every unpacked file is recorded by.
-4. A packer is recognized by its signature alone. A file without a recognized signature is
+4. A packer is recognized by its signature, and LZEXE 0.91 also by two code sequences of its stub,
+   since the signature can be overwritten without harm to the program. A file that matches none is
    refused with an error that says this does not show the file is not packed. Every read is bounded
    and each failure names the file offset; a stream, copy or relocation outside its bounds fails
    the command and writes nothing.

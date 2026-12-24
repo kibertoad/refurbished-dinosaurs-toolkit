@@ -2244,7 +2244,9 @@ The reader unpacks LZEXE 0.91 and 0.90, recognized by `LZ91` or `LZ09` at offset
 recognized by `RB` at the end of an EXEPACK header that starts at CS:0 and ends at CS:IP, 16, 18
 or 20 bytes long, and PKLITE 1.00 to 2.01, Professional builds included, recognized by CS:IP
 FFF0:0100 and the intro of one of those stubs at the entry point. A file with none of these is refused with an error that says so;
-that does not show it is not packed. The signature names the format, so builds of LZEXE that write
+that does not show it is not packed. Some files packed with LZEXE 0.91 had their signature overwritten
+afterwards. The reader recognizes those by the code of the 0.91 stub: CS:IP at offset 0x0E of the
+stub, and the stub's sequences at 0x0E and 0xFC. The signature names the format, so builds of LZEXE that write
 the same format are not told apart, and neither are the versions of EXEPACK and LINK `/EXEPACK`.
 
 The report gives `packer` (`LZEXE 0.91`, `LZEXE 0.90`, `EXEPACK` or `PKLITE`), `unpacked` (`size`, `xxh3`,

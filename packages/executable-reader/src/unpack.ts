@@ -84,10 +84,17 @@ const LZEXE = {
   LZ91: { version: "0.91", table: 0x158 },
   LZ09: { version: "0.90", table: 0x19d },
 } as const;
+// Two sequences of the 0.91 stub, by their offset from CS:0: the entry point's code, which moves the
+// stub up in memory, and the code that points SI at the relocation table. Files whose signature was
+// overwritten after packing still hold them.
+const LZEXE_091_STUB = [
+  [0x0e, Buffer.from("060e1f8b0e0c008bf14e89f78cdb031e0a008ec3fdf3a453", "hex")],
+  [0xfc, Buffer.from("0e1fbe58015b83c31089da31ff", "hex")],
+] as const;
 
 /**
- * Unpacks an LZEXE 0.90 or 0.91 executable, recognized by `LZ09` or `LZ91` at offset 0x1C, or an
- * EXEPACK executable, recognized by `RB` at the end of the EXEPACK header at its CS:0, or a PKLITE
+ * Unpacks an LZEXE 0.90 or 0.91 executable, recognized by `LZ09` or `LZ91` at offset 0x1C or by the
+ * code of the 0.91 stub, or an EXEPACK executable, recognized by `RB` at the end of the EXEPACK header at its CS:0, or a PKLITE
  * executable whose stub matches the sequences of PKLITE 1.00 to 2.01, into an MZ file written by
  * layout rule {@link UNPACK_LAYOUT}. Every read is bounded: the compressed stream
  * must end inside the packed load module, a copy may not reach before the start of the output, the
@@ -103,12 +110,13 @@ export function unpack(input: Uint8Array): UnpackResult {
     throw new Error("Unsupported executable: expected MZ");
   const word = (p: number) => bytes.readUInt16LE(p);
   const signature = bytes.toString("latin1", 0x1c, 0x20);
-  const lzexe = signature === "LZ91" || signature === "LZ09" ? LZEXE[signature] : undefined;
+  const lzexe =
+    signature === "LZ91" || signature === "LZ09" ? LZEXE[signature] : hasLzexe091Stub(bytes) ? LZEXE.LZ91 : undefined;
   const exepack = lzexe ? undefined : exepackHeaderLength(bytes);
   const pklite = lzexe || exepack ? undefined : pkliteIntro(bytes);
   if (!lzexe && !exepack && !pklite)
     throw new Error(
-      "No packer the reader unpacks: LZEXE 0.90 and 0.91 are recognized by LZ09 or LZ91 at 0x1C, EXEPACK by RB at the end of a 16-, 18- or 20-byte header at CS:0 that ends at CS:IP, and PKLITE by the intro of a 1.00 to 2.01 stub at CS:IP FFF0:0100. This does not show that the file is not packed.",
+      "No packer the reader unpacks: LZEXE 0.90 and 0.91 are recognized by LZ09 or LZ91 at 0x1C, 0.91 also by its stub at CS:IP, EXEPACK by RB at the end of a 16-, 18- or 20-byte header at CS:0 that ends at CS:IP, and PKLITE by the intro of a 1.00 to 2.01 stub at CS:IP FFF0:0100. This does not show that the file is not packed.",
     );
   if (word(6) !== 0)
     throw new Error(
@@ -198,6 +206,12 @@ export function unpack(input: Uint8Array): UnpackResult {
     relocations,
     packed: decoded.packed,
   };
+}
+
+function hasLzexe091Stub(bytes: Buffer): boolean {
+  if (bytes.readUInt16LE(0x14) !== 0x0e) return false;
+  const stub = (bytes.readUInt16LE(8) + bytes.readUInt16LE(0x16)) * 16;
+  return LZEXE_091_STUB.every(([at, code]) => bytes.subarray(stub + at, stub + at + code.length).equals(code));
 }
 
 function decodeLzexe(image: Image, lzexe: (typeof LZEXE)[keyof typeof LZEXE]): Decoded {
