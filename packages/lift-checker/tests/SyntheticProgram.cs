@@ -158,6 +158,52 @@ internal sealed class SyntheticProgram : IDisposable {
         "1000:0078\t2\tincrements\t\t\tnone\t\n" +
         "1000:0084\t8\tdivides_by_zero\t\t\tnone\t\n";
 
+    /// <summary>
+    /// A program that uses expanded memory: one function maps the second of its two pages and counts in
+    /// it, called with the first page mapped each time, and one allocates a page and returns its handle.
+    /// </summary>
+    public static readonly byte[] ExpandedMemoryCode = [
+        0x0E, 0x1F,                   // 00 push cs; pop ds
+        0xB4, 0x43,                   // 02 mov ah,43h: allocate
+        0xBB, 0x02, 0x00,             // 04 mov bx,2
+        0xCD, 0x67,                   // 07 int 67h
+        0x89, 0x16, 0x80, 0x00,       // 09 mov [0080],dx
+        0xB8, 0x00, 0x44,             // 0D mov ax,4400h: map at the start of the page frame
+        0x33, 0xDB,                   // 10 xor bx,bx
+        0xCD, 0x67,                   // 12 int 67h
+        0xE8, 0x29, 0x00,             // 14 call 0040
+        0x8B, 0x16, 0x80, 0x00,       // 17 mov dx,[0080]
+        0xB8, 0x00, 0x44,             // 1B mov ax,4400h
+        0x33, 0xDB,                   // 1E xor bx,bx
+        0xCD, 0x67,                   // 20 int 67h
+        0xE8, 0x1B, 0x00,             // 22 call 0040
+        0xE8, 0x38, 0x00,             // 25 call 0060
+        0xEB, 0xFE,                   // 28 jmp 0028
+        0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, // 2A never run
+        0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, // 35 never run
+        0x8B, 0x16, 0x80, 0x00,       // 40 mov dx,[0080]
+        0xB8, 0x00, 0x44,             // 44 mov ax,4400h
+        0xBB, 0x01, 0x00,             // 47 mov bx,1
+        0xCD, 0x67,                   // 4A int 67h
+        0x06,                         // 4C push es
+        0xB8, 0x00, 0xE0,             // 4D mov ax,E000h
+        0x8E, 0xC0,                   // 50 mov es,ax
+        0x26, 0xFF, 0x06, 0x00, 0x00, // 52 inc word es:[0000]
+        0x26, 0x8B, 0x0E, 0x00, 0x00, // 57 mov cx,es:[0000]
+        0x07,                         // 5C pop es
+        0xC3,                         // 5D ret
+        0x90, 0x90,                   // 5E never run
+        0xB4, 0x43,                   // 60 mov ah,43h
+        0xBB, 0x01, 0x00,             // 62 mov bx,1
+        0xCD, 0x67,                   // 65 int 67h
+        0xC3,                         // 67 ret
+    ];
+
+    /// <summary>The inventory rows of <see cref="ExpandedMemoryCode"/>.</summary>
+    public const string ExpandedMemoryRows =
+        "1000:0040\t30\tcounts_in_a_page\t\t\tnone\t\n" +
+        "1000:0060\t8\tallocates\t\t\tnone\t\n";
+
     private const string Rows =
         $"{FunctionStart}\t18\tdouble_it\t\t\tnone\t\n" +
         "1000:0026\t2\tnever_generated\t\t\tnone\t\n" +

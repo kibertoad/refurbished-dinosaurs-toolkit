@@ -14,7 +14,7 @@ internal static class InventoryUpdate {
     /// </summary>
     public static readonly string[] ComparisonGaps = [
         "memory writes are compared by byte, so the width of a write is not compared",
-        "device state Spice86 keeps in C# objects other than the PIC and the PIT (VGA, DMA, Sound Blaster, mouse driver, XMS and EMS drivers, CD drive, DOS beyond its open files) is not put back to the recorded call's state",
+        "device state Spice86 keeps in C# objects other than the PIC, the PIT and the EMS driver (VGA, DMA, Sound Blaster, mouse driver, XMS driver, CD drive, DOS beyond its open files) is not put back to the recorded call's state",
         "file contents on C: are not put back to the recorded call's state: the check starts from a new copy of the run's C: folder, and a file one copy writes stays written for the copies after it",
     ];
 

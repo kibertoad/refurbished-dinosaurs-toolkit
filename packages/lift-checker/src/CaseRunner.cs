@@ -137,8 +137,11 @@ public sealed class CaseRunner : IServiceCallObserver {
     /// <summary>True when the function's own code has just resumed after a callee or an interrupt returned.</summary>
     private bool _resumed;
 
-    /// <summary>The run addresses at which a generated function starts.</summary>
-    private readonly HashSet<uint> _functionEntries;
+    /// <summary>
+    /// The segments and offsets at which a generated function starts. The generated code jumps to a method
+    /// by both, and a function of another program can start at the same address under another segment.
+    /// </summary>
+    private readonly HashSet<(ushort Segment, ushort Offset)> _functionEntries;
 
     /// <summary>
     /// The run addresses of the instructions printed in the generated methods of the function under
@@ -155,7 +158,7 @@ public sealed class CaseRunner : IServiceCallObserver {
 
     private CaseData? _case;
 
-    internal CaseRunner(Machine machine, PortTap tap, long cyclesPerCopy, HashSet<uint> functionEntries,
+    internal CaseRunner(Machine machine, PortTap tap, long cyclesPerCopy, HashSet<(ushort Segment, ushort Offset)> functionEntries,
         IReadOnlyDictionary<(ushort Segment, ushort Offset), IReadOnlySet<ushort>> redirectedReturns) {
         _functionEntries = functionEntries;
         _redirectedReturns = redirectedReturns;
@@ -442,7 +445,7 @@ public sealed class CaseRunner : IServiceCallObserver {
                 return;
             }
         }
-        if ((_previous is not null || resumed) && _functionEntries.Contains((uint)(cs * 16 + ip))
+        if ((_previous is not null || resumed) && _functionEntries.Contains((cs, ip))
             && !(ranOn && OwnInstructions?.Contains((uint)(cs * 16 + ip)) == true)
             && (cs != _target.Segment || ip != _target.Offset)) {
             // The function's own code went on into another function without a call, which the

@@ -77,7 +77,7 @@ internal sealed class Checker {
         Machine machine = session.Machine;
         PortTap tap = PortTap.Install(machine.IoPortDispatcher);
         CaseRunner runner = new(machine, tap, _config.CycleLimitPerCase,
-            code.Functions.Select(function => (uint)(function.Segment * 16 + function.Offset)).ToHashSet(), code.RedirectedReturns);
+            code.Functions.Select(function => (function.Segment, function.Offset)).ToHashSet(), code.RedirectedReturns);
         LiftHost.Current = runner;
         Dictionary<SegmentedAddress, FunctionInformation> informations = [];
         object overrides = Activator.CreateInstance(code.OverridesType,

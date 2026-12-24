@@ -158,6 +158,16 @@ public sealed class EndToEndTests(RecordedProgram recorded) : IClassFixture<Reco
     }
 
     [Fact]
+    public void EachCopyStartsWithTheExpandedMemoryOfTheRecordedCall() {
+        using SyntheticProgram program = new(SyntheticProgram.ExpandedMemoryCode, SyntheticProgram.ExpandedMemoryRows);
+        Assert.Equal(0, program.Run("record").Exit);
+        Assert.Equal(0, program.Run("check").Exit);
+        List<Dictionary<string, string>> cases = SyntheticProgram.ReadTsv(Path.Join(program.Reports, "cases.tsv"));
+        Assert.Equal(["1000:0040", "1000:0040", "1000:0060"], cases.Select(row => row["function"]));
+        Assert.All(cases, row => Assert.Equal(("agree", "", "as recorded"), (row["result"], row["first difference"], row["replay"])));
+    }
+
+    [Fact]
     public void CheckRefusesAFunctionTheInventoryDoesNotHave() {
         using SyntheticProgram copy = _program.CopyTo();
         (int exit, _, string error) = copy.Run("check", "--function", "1000:0015");

@@ -84,8 +84,9 @@ For the first `casesPerFunction` calls of each function, preferring calls whose 
 from the calls already kept, it saves a case in `GAME_DIR/lift/cases/<file>/<start>/<n>/`: the
 registers and flags at entry, the first 1088 KiB of memory, the address the call returned to and
 whether it was near or far, the registers at the return, every port read the call made outside
-hardware interrupts, the files DOS had open, and the state of the interrupt controllers and the
-timer (Spice86's `Machine.CaptureDeviceState`, asked for those two devices only). A call that never returns, or that reads ports more
+hardware interrupts, the files DOS had open, and the state of the interrupt controllers, the
+timer and the EMS driver with all its pages (Spice86's `Machine.CaptureDeviceState`, asked for those
+three devices only). A call that never returns, or that reads ports more
 than 50,000 times, is not kept.
 
 Spice86 generates the C# with `--GeneratedCode +CheckBuild,+AsmExact`. At the `AsmExact` level the
@@ -258,11 +259,11 @@ While any of these gaps stands, `inventory` writes no function as `verified`, wh
 show, and prints the list:
 
 - memory writes are compared by byte, so the width of a write is not compared;
-- device state that Spice86 keeps in C# objects other than the PIC and the PIT (VGA, DMA, Sound
-  Blaster, mouse driver, XMS and EMS drivers, CD drive, DOS beyond its open files) is not put back to the recorded
-  call's state, though Spice86 can capture all of it but the CD drive. A copy
-  starts with what the copies before it left, so a function that allocates EMS pages, reads mapped
-  ones or asks the CD drive for its status can be reported as disagreeing when its lifted code is
+- device state that Spice86 keeps in C# objects other than the PIC, the PIT and the EMS driver (VGA,
+  DMA, Sound Blaster, mouse driver, XMS driver, CD drive, DOS beyond its open files) is not put back to
+  the recorded call's state, though Spice86 can capture all of it but the CD drive. A copy
+  starts with what the copies before it left, so a function that allocates XMS memory or asks the
+  CD drive for its status can be reported as disagreeing when its lifted code is
   right;
 - file contents on C: are not put back to the recorded call's state: the check starts from a new
   copy of the run's C: folder, and a file one copy writes stays written for the copies after it.
