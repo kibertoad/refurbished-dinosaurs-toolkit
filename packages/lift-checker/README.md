@@ -58,8 +58,8 @@ check its hash.
 
 Exit codes: 0 when the command finished, 1 when it failed (a missing or malformed file, an
 executable whose SHA-256 is not the config's or that is not an MZ EXE, a `checkedProgram` that never
-ran, generated code that is not at the `AsmExact` level or does not compile, a program Spice86 could
-not start or run on), 2 for a usage error.
+ran, generated code that is not at the `AsmExact` level or does not compile, a case recorded with
+the EMS driver under a config that turns it off, a program Spice86 could not start or run on), 2 for a usage error.
 
 ### record
 
@@ -86,8 +86,9 @@ registers and flags at entry, the first 1088 KiB of memory, the address the call
 whether it was near or far, the registers at the return, every port read the call made outside
 hardware interrupts, the files DOS had open, and the state of the interrupt controllers, the
 timer and the EMS driver with all its pages (Spice86's `Machine.CaptureDeviceState`, asked for those
-three devices only). A call that never returns, or that reads ports more
-than 50,000 times, is not kept.
+three devices only). The EMS pages are in a file of their own, `ems.json.gz`, and hold up to 8 MiB
+a case when the program has allocated all of them. A call that never returns, or that
+reads ports more than 50,000 times, is not kept.
 
 Spice86 generates the C# with `--GeneratedCode +CheckBuild,+AsmExact`. At the `AsmExact` level the
 registers, flags and memory equal the original's after every instruction, and DOS and BIOS services
@@ -137,8 +138,9 @@ runs two copies:
   stack above its entry level;
 - the function's generated method, callees as the original's code.
 
-Before each copy it puts the interrupt controllers and the timer back in the state the case saved,
-holds hardware interrupt delivery (`HardwareInterruptGate.HoldDelivery`) until the copy ends, opens the files DOS
+Before each copy it puts the interrupt controllers, the timer and the EMS driver back in the state the
+case saved (a case without `ems.json.gz` leaves the EMS driver as the copy before left it), holds
+hardware interrupt delivery (`HardwareInterruptGate.HoldDelivery`) until the copy ends, opens the files DOS
 had open at the recorded call's entry at their handles and positions, and gives the copy the
 recorded port reads, per port and width in recorded order. No port access reaches a device during
 a check. Under the hold the controllers keep the masks the program set, no interrupt reaches the
@@ -179,8 +181,9 @@ The comparison follows the generated-code checker design in Spice86
   writes and hashes them in order, and it also counts the memory writes outside the frame region as
   the copy has reached it at the time of each write. When either copy goes past 200,000 events, the
   kept events are compared up to the last other event both copies kept, and the two hashes, the two
-  counts of other events, the two counts of writes outside the frame and the memory at the end are
-  compared, with differences in the frame region as notes.
+  counts of other events, the two counts of writes outside the frame, the memory at the end and the
+  EMS driver at the end, pages that are not mapped included, are compared, with differences in the
+  frame region as notes.
 - At the return the checker compares all registers and the flags CF, PF, AF, ZF, SF, TF, IF, DF
   and OF. The design compares only the registers the generated method's calling convention lists
   as outputs; this checker is stricter.
@@ -270,6 +273,11 @@ show, and prints the list:
 
 Branch coverage comes from the original's copy only: the checker does not read the branch probes
 Spice86 prints in the generated code.
+
+Spice86 keeps the instructions it has parsed when a program maps another EMS page over them, so a
+program that runs code from the page frame can run the code of the page that was mapped before, in
+`record` as well as in `check`. The `replay` column of `cases.tsv` can then say that the original's
+copy differs from the recording.
 
 A function that Spice86 generates as a later entry of another function's method has no method of its
 own name, and `inventory` writes it as `none`.

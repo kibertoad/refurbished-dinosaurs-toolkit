@@ -204,6 +204,39 @@ internal sealed class SyntheticProgram : IDisposable {
         "1000:0040\t30\tcounts_in_a_page\t\t\tnone\t\n" +
         "1000:0060\t8\tallocates\t\t\tnone\t\n";
 
+    /// <summary>
+    /// A program with a function that fills a page of expanded memory 14 times, which is more writes than
+    /// the checker keeps, and then maps another page in its place.
+    /// </summary>
+    public static readonly byte[] ExpandedMemoryFillCode = [
+        0x0E, 0x1F,                   // 00 push cs; pop ds
+        0xB4, 0x43,                   // 02 mov ah,43h: allocate
+        0xBB, 0x02, 0x00,             // 04 mov bx,2
+        0xCD, 0x67,                   // 07 int 67h
+        0x89, 0x16, 0x80, 0x00,       // 09 mov [0080],dx
+        0xE8, 0x02, 0x00,             // 0D call 0012
+        0xEB, 0xFE,                   // 10 jmp 0010
+        0x8B, 0x16, 0x80, 0x00,       // 12 mov dx,[0080]
+        0xB8, 0x00, 0x44,             // 16 mov ax,4400h: map at the start of the page frame
+        0xBB, 0x01, 0x00,             // 19 mov bx,1
+        0xCD, 0x67,                   // 1C int 67h
+        0xB8, 0x00, 0xE0,             // 1E mov ax,E000h
+        0x8E, 0xC0,                   // 21 mov es,ax
+        0xBB, 0x0E, 0x00,             // 23 mov bx,14
+        0xB0, 0x5A,                   // 26 mov al,5Ah
+        0x33, 0xFF,                   // 28 xor di,di
+        0xB9, 0x00, 0x40,             // 2A mov cx,4000h
+        0xF3, 0xAA,                   // 2D rep stosb
+        0x4B,                         // 2F dec bx
+        0x75, 0xF6,                   // 30 jnz 0028
+        0xB8, 0x00, 0x44,             // 32 mov ax,4400h
+        0xCD, 0x67,                   // 35 int 67h, with bx 0
+        0xC3,                         // 37 ret
+    ];
+
+    /// <summary>The inventory row of <see cref="ExpandedMemoryFillCode"/>.</summary>
+    public const string ExpandedMemoryFillRows = "1000:0012\t38\tfills_a_page\t\t\tnone\t\n";
+
     private const string Rows =
         $"{FunctionStart}\t18\tdouble_it\t\t\tnone\t\n" +
         "1000:0026\t2\tnever_generated\t\t\tnone\t\n" +
@@ -238,10 +271,11 @@ internal sealed class SyntheticProgram : IDisposable {
     public string Reports => Path.Join(GameDir, "lift", "reports", "PROG.EXE");
     public byte[] Executable { get; }
 
-    public void WriteConfig(string sha256, string build = "BLD-TEST-1.0", object[]? input = null) {
+    public void WriteConfig(string sha256, string build = "BLD-TEST-1.0", object[]? input = null, string[]? spice86Arguments = null) {
         var config = new {
             build,
             input = input ?? [],
+            spice86Arguments = spice86Arguments ?? [],
             inventoryFile = "PROG.EXE",
             sha256,
             inventoryLoadSegment = "1000",

@@ -131,6 +131,10 @@ internal sealed class Checker {
             BranchMap? branches = null;
             foreach (string directory in caseDirectories) {
                 CaseData data = CaseData.Load(directory);
+                if (data.Devices?.Ems is not null && machine.Dos.Ems is null) {
+                    throw new InvalidDataException(
+                        $"{directory} was recorded with the EMS driver, which the config's spice86Arguments now turn off: run record again");
+                }
                 byte[] ram = CaseData.LoadRam(directory);
                 if (branches is null) {
                     // Decode the body from the case's memory, the code as the run had it at the call;
@@ -243,7 +247,7 @@ internal sealed class Checker {
             // The kept events stop at the same count in both copies, and a frame-region write only one
             // copy makes moves that point. So the logs are compared up to the last other event both
             // kept; the hash covers the other events of the whole copy, and the comparison of the
-            // memory at the end covers the later writes.
+            // memory and the EMS pages at the end covers the later writes.
             (List<string> originalKept, List<string> liftedKept) = Comparison.CommonKeptEvents(original.Events, lifted.Events);
             comparison.CompareEvents(originalKept, liftedKept);
             // Frame-region writes are left out of the counts, so a frame difference stays a note as it
@@ -259,6 +263,9 @@ internal sealed class Checker {
         }
         if (comparison.Difference is null) {
             comparison.CompareMemory(original.FinalRam!, lifted.FinalRam!, frameOnlyAsNote: truncated);
+        }
+        if (truncated && comparison.Difference is null && original.FinalEms is { } originalEms && lifted.FinalEms is { } liftedEms) {
+            comparison.CompareExpandedMemory(originalEms, liftedEms);
         }
         if (comparison.Difference is { } difference) {
             return Outcome("disagree", difference, comparison.Notes);

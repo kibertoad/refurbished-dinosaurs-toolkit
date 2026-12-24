@@ -168,6 +168,32 @@ public sealed class EndToEndTests(RecordedProgram recorded) : IClassFixture<Reco
     }
 
     [Fact]
+    public void CheckComparesAPageThatTheCopyUnmappedAfterMoreWritesThanItKeeps() {
+        using SyntheticProgram program = new(SyntheticProgram.ExpandedMemoryFillCode, SyntheticProgram.ExpandedMemoryFillRows);
+        Assert.Equal(0, program.Run("record").Exit);
+        Assert.Equal(0, program.Run("check").Exit);
+        Dictionary<string, string> right = Assert.Single(SyntheticProgram.ReadTsv(Path.Join(program.Reports, "cases.tsv")));
+        Assert.Equal(("agree", ""), (right["result"], right["first difference"]));
+        Assert.True(int.Parse(right["original events"], System.Globalization.CultureInfo.InvariantCulture) > CopyResult.KeptEvents);
+        string file = Directory.GetFiles(program.Generated, "*.cs").Single(path => File.ReadAllText(path).Contains("AL = 0x5A;"));
+        File.WriteAllText(file, File.ReadAllText(file).Replace("AL = 0x5A;", "AL = 0x5B;"));
+        Assert.Equal(0, program.Run("check").Exit);
+        Dictionary<string, string> wrong = Assert.Single(SyntheticProgram.ReadTsv(Path.Join(program.Reports, "cases.tsv")));
+        Assert.Equal(("disagree", "page 1 of EMS handle 1 differs at the end at 0000: 5A/5B"), (wrong["result"], wrong["first difference"]));
+    }
+
+    [Fact]
+    public void CheckRefusesACaseWithTheEmsDriverWhenTheConfigTurnsItOff() {
+        using SyntheticProgram copy = _program.CopyTo();
+        // Spice86 leaves the driver out only when both are off.
+        copy.WriteConfig(Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(copy.Executable)), spice86Arguments: ["--Ems", "false", "--Xms", "false"]);
+        (int exit, _, string error) = copy.Run("check", "--function", SyntheticProgram.FunctionStart);
+        Assert.Equal(1, exit);
+        Assert.Contains("was recorded with the EMS driver", error);
+        Assert.False(File.Exists(Path.Join(copy.Reports, "functions.partial.tsv")));
+    }
+
+    [Fact]
     public void CheckRefusesAFunctionTheInventoryDoesNotHave() {
         using SyntheticProgram copy = _program.CopyTo();
         (int exit, _, string error) = copy.Run("check", "--function", "1000:0015");
