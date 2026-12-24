@@ -273,6 +273,11 @@ Spice86 prints in the generated code.
 A function that Spice86 generates as a later entry of another function's method has no method of its
 own name, and `inventory` writes it as `none`.
 
+With a `checkedProgram`, one case of a wrong `lifted` is possible: a function the checked program
+reaches only by a jump, at an address where another program of the run has a method that no call
+leads to. Spice86's manifest does not say which program an instruction came from. A case of such a
+function that returns shows as disagreeing in the reports.
+
 ## Building from source
 
 The build needs a checkout of Spice86 at the commit `Spice86.props` pins, and refuses any other
