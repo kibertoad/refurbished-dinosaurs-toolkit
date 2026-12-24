@@ -1,0 +1,21 @@
+<Project>
+  <!-- The source file line limit the toolkit's .NET packages share. -->
+  <Import Project="../dotnet/Directory.Build.targets" />
+
+  <!--
+    Spice86 comes from a checkout of the pinned commit, given with -p:Spice86Root. A checkout at any
+    other commit is refused, so a build, its tests and its package always run the Spice86 that
+    Spice86.props names, and the tool reports that commit as its harness.
+  -->
+  <Target Name="RequirePinnedSpice86" BeforeTargets="ResolveProjectReferences;Restore;CollectPackageReferences;_GenerateRestoreGraph">
+    <Error Condition="'$(Spice86Root)' == ''"
+           Text="Give a Spice86 checkout at $(Spice86Commit) with -p:Spice86Root=&lt;checkout&gt; (packages/lift-checker/README.md, Building)." />
+    <Error Condition="!Exists('$(Spice86Root)/src/Spice86/Spice86.csproj')"
+           Text="$(Spice86Root)/src/Spice86/Spice86.csproj does not exist." />
+    <Exec Command="git -C &quot;$(Spice86Root)&quot; rev-parse HEAD" ConsoleToMSBuild="true" StandardOutputImportance="low">
+      <Output TaskParameter="ConsoleOutput" PropertyName="_Spice86Head" />
+    </Exec>
+    <Error Condition="'$(_Spice86Head)' != '$(Spice86Commit)'"
+           Text="$(Spice86Root) is at $(_Spice86Head), not the pinned $(Spice86Commit) (packages/lift-checker/Spice86.props)." />
+  </Target>
+</Project>

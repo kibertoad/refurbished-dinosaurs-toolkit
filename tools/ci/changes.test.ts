@@ -53,7 +53,9 @@ test("each package outside the TypeScript workspace runs only its own jobs", () 
   assert.deepEqual(on(["schemas/disc-profile.schema.json"]), ["discArchiver"]);
   assert.deepEqual(on(["packages/dosbox-session/src/dinorefurb_dosbox_session/rustdos.py"]), ["dosboxSession"]);
   assert.deepEqual(on(["packages/dotnet/RefurbishedDinosaurs.Core/Assets/InstalledAssetManifest.cs"]), ["dotnet"]);
-  assert.deepEqual(on(["global.json"]), ["dotnet"]);
+  assert.deepEqual(on(["global.json"]), ["dotnet", "liftChecker"]);
+  assert.deepEqual(on(["packages/lift-checker/Spice86.props"]), ["liftChecker"]);
+  assert.deepEqual(on(["packages/dotnet/Directory.Build.targets"]), ["dotnet", "liftChecker"]);
 });
 
 test("an action change runs the TypeScript job, which holds the action tests, and the action's own job", () => {

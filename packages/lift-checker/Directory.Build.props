@@ -1,0 +1,32 @@
+<Project TreatAsLocalProperty="Spice86Root">
+  <Import Project="Spice86.props" />
+  <!-- A relative checkout is meant from the directory the build was started in, but a project reads a
+       relative path from its own folder. -->
+  <PropertyGroup Condition="'$(Spice86Root)' != ''">
+    <Spice86Root>$([System.IO.Path]::GetFullPath('$(Spice86Root)', '$(MSBuildStartupDirectory)'))</Spice86Root>
+  </PropertyGroup>
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <WarningsNotAsErrors>$(WarningsNotAsErrors);NU1900</WarningsNotAsErrors>
+    <ContinuousIntegrationBuild Condition="'$(CI)' == 'true'">true</ContinuousIntegrationBuild>
+    <!-- Spice86's projects bring their own analyzers and package pins; this package keeps its own warnings. -->
+    <NoWarn>$(NoWarn);NU1608</NoWarn>
+    <!-- Spice86's projects are not in LiftChecker.slnx, and a solution build gives such projects their
+         default configuration: a Release build would carry a Debug Spice86, and its pack would look for
+         Release files that were never built. -->
+    <ShouldUnsetParentConfigurationAndPlatform>false</ShouldUnsetParentConfigurationAndPlatform>
+  </PropertyGroup>
+  <!-- The committed version is a placeholder: the release workflow passes -p:Version from the
+       dinorefurb-lift-checker@ tag it creates. -->
+  <PropertyGroup>
+    <Version>0.0.0</Version>
+    <Authors>kibertoad</Authors>
+    <RepositoryUrl>https://github.com/kibertoad/refurbished-dinosaurs-toolkit</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+  </PropertyGroup>
+</Project>

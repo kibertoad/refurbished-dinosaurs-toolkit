@@ -31,7 +31,13 @@ if [ "$actual" != "$sha256" ]; then
   echo "::error::$zip has SHA-256 $actual, expected $sha256." >&2
   exit 1
 fi
-unzip -q -o "$zip" -d "$tmp"
+# GitHub's Windows images do not all have unzip. Windows ships its own tar, which reads zip files;
+# the tar in Git Bash does not, so the full path matters.
+if [ "$RUNNER_OS" = Windows ]; then
+  "$(cygpath -S)/tar.exe" -xf "$(cygpath -w "$zip")" -C "$(cygpath -w "$tmp")"
+else
+  unzip -q -o "$zip" -d "$tmp"
+fi
 bin="$tmp/kaitai-struct-compiler-$KSC_VERSION/bin/kaitai-struct-compiler"
 if [ "$RUNNER_OS" = Windows ]; then bin="$bin.bat"; fi
 # Also confirms that Java is present.

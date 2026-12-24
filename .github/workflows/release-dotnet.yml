@@ -5,12 +5,17 @@ name: Release NuGet packages
 # at the next shared version to nuget.org through trusted publishing
 # (OIDC) and creates the scientific-method-dotnet@<version> tag and GitHub release. The version comes from
 # the latest such tag plus the largest bump among the pull requests merged since that tag.
+#
+# The lift checker (packages/lift-checker) is released the same way under its own version and
+# dinorefurb-lift-checker@<version> tags. Both live in this workflow, so the one nuget.org
+# trusted-publishing policy, which names this file, covers both.
 on:
   push:
     branches:
       - main
     paths:
       - packages/dotnet/**
+      - packages/lift-checker/**
       - global.json
 
 # One release at a time. GitHub replaces a pending run when another is queued, which loses nothing:
@@ -90,3 +95,74 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.plan.outputs.tag }}
+
+  plan-lift-checker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      release: ${{ steps.plan.outputs.release }}
+      version: ${{ steps.plan.outputs.version }}
+      tag: ${{ steps.plan.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.x
+      - id: plan
+        run: node tools/release/plan.ts release dinorefurb-lift-checker "$AFTER"
+        env:
+          AFTER: ${{ github.sha }}
+          GITHUB_TOKEN: ${{ github.token }}
+
+  # Builds against Spice86 at the commit packages/lift-checker/Spice86.props pins, which the tool
+  # package carries.
+  publish-lift-checker:
+    needs: plan-lift-checker
+    if: needs.plan-lift-checker.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment: nuget
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - name: Check out the pinned Spice86
+        run: sh packages/lift-checker/checkout-spice86.sh "$RUNNER_TEMP/spice86"
+      - name: Build and test
+        run: |
+          dotnet build packages/lift-checker/LiftChecker.slnx -c Release -p:Spice86Root="$RUNNER_TEMP/spice86" -p:Version="$VERSION" -v minimal
+          dotnet test --project packages/lift-checker/tests/RefurbishedDinosaurs.LiftChecker.Tests.csproj -c Release -p:Spice86Root="$RUNNER_TEMP/spice86" --no-build --no-progress
+        env:
+          VERSION: ${{ needs.plan-lift-checker.outputs.version }}
+      - name: Pack
+        run: dotnet pack packages/lift-checker/src/RefurbishedDinosaurs.LiftChecker.csproj -c Release --no-build -p:Spice86Root="$RUNNER_TEMP/spice86" -p:Version="$VERSION" --output artifacts
+        env:
+          VERSION: ${{ needs.plan-lift-checker.outputs.version }}
+      - name: NuGet login
+        id: login
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
+        with:
+          user: ${{ vars.NUGET_USER }}
+      - name: Push to nuget.org
+        # A rerun after a failed release step finds the version already pushed.
+        run: dotnet nuget push "artifacts/*.nupkg" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+      - name: Tag and create the GitHub release
+        run: gh release create "$TAG" artifacts/*.nupkg --target "$GITHUB_SHA" --title "$TAG" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.plan-lift-checker.outputs.tag }}

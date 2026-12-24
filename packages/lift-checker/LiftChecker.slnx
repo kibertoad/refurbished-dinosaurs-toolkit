@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="src/RefurbishedDinosaurs.LiftChecker.csproj" />
+  <Project Path="tests/RefurbishedDinosaurs.LiftChecker.Tests.csproj" />
+</Solution>

@@ -48,6 +48,8 @@ export const AREAS = {
   // Runs on Windows, the only platform a session supports (ADR 0026).
   dosboxSession: ["packages/dosbox-session/"],
   dotnet: ["packages/dotnet/", "global.json"],
+  // The lift checker imports the source line limit from the runtime packages' build targets.
+  liftChecker: ["packages/lift-checker/", "global.json", "packages/dotnet/Directory.Build.targets"],
   // The action runs the checker from its source and installs Kaitai through setup-kaitai.
   documentationAction: ["actions/check-documentation/", "actions/setup-kaitai/", "packages/standard-checker/"],
   softwareOpenGl: ["actions/setup-software-opengl/"],

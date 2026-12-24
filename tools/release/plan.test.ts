@@ -20,6 +20,7 @@ const engine = PACKAGES.find((p) => p.name === "scientific-method-engine")!;
 const dotnet = PACKAGES.find((p) => p.name === "scientific-method-dotnet")!;
 const archiver = PACKAGES.find((p) => p.name === "dinorefurb-disc-archiver")!;
 const dosboxSession = PACKAGES.find((p) => p.name === "dinorefurb-dosbox-session")!;
+const liftChecker = PACKAGES.find((p) => p.name === "dinorefurb-lift-checker")!;
 
 test("a package is touched by a file under its path prefix or by an exact file path", () => {
   assert.ok(touched(engine, ["packages/scientific-method-engine/src/scientific_method_engine/cli.py"]));
@@ -30,6 +31,10 @@ test("a package is touched by a file under its path prefix or by an exact file p
   assert.ok(!touched(engine, ["packages/disc-archiver/README.md"]));
   assert.ok(touched(dosboxSession, ["packages/dosbox-session/src/dinorefurb_dosbox_session/rustdos.py"]));
   assert.ok(!touched(archiver, ["packages/dosbox-session/README.md"]));
+  assert.ok(touched(liftChecker, ["packages/lift-checker/Spice86.props"]));
+  assert.ok(touched(liftChecker, ["global.json"]));
+  assert.ok(!touched(dotnet, ["packages/lift-checker/src/Checker.cs"]));
+  assert.ok(!touched(liftChecker, ["packages/dotnet/RefurbishedDinosaurs.Core/Assets/InstalledAssetManifest.cs"]));
 });
 
 test("a file moved out of a package marks the package touched", (t) => {
@@ -69,6 +74,8 @@ test("a release is planned for one package by name, so an ecosystem may hold sev
   assert.equal(packageNamed("dinorefurb-disc-archiver"), archiver);
   assert.equal(packageNamed("dinorefurb-dosbox-session"), dosboxSession);
   assert.equal(PACKAGES.filter((p) => p.ecosystem === "pypi").length, 3);
+  assert.equal(packageNamed("dinorefurb-lift-checker"), liftChecker);
+  assert.equal(PACKAGES.filter((p) => p.ecosystem === "nuget").length, 2);
   assert.throws(() => packageNamed("pypi"), /No label-versioned package is named pypi/);
 });
 
