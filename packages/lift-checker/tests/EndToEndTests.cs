@@ -374,6 +374,74 @@ public sealed class EndToEndTests(RecordedProgram recorded) : IClassFixture<Reco
     }
 
     [Fact]
+    public void InventoryCombinesTheRecordingsItIsGivenAndNamesTheOnesItIsNot() {
+        using SyntheticProgram copy = _program.CopyTo();
+        string sha256 = Hash(copy);
+        copy.WriteConfig(sha256, recording: "one-case", casesPerFunction: 1);
+        Assert.Equal(0, copy.Run("record").Exit);
+        Assert.Equal(0, copy.Run("check").Exit);
+        // The recording without a name keeps its cases, its code and its reports.
+        Assert.Equal(["0", "1", "2"], Cases(copy, "PROG.EXE"));
+        Assert.Equal(["0"], Cases(copy, "PROG.EXE@one-case"));
+        Assert.True(File.Exists(Path.Join(copy.Generated + "@one-case", Revisions.GeneratedProvenanceFile)));
+        string unnamed = Path.Join(copy.Root, "unnamed.json");
+        copy.WriteConfig(sha256, path: unnamed);
+
+        (int exit, string output, string error) = copy.Run("inventory", "--config", unnamed);
+        Assert.Equal("", error);
+        Assert.Equal(0, exit);
+        Assert.Contains("recordings one-case, (unnamed): functions with cases 2, all cases agree 2, some case disagrees 0, original failed 0, every branch outcome reached by some recording 2", output);
+        Assert.DoesNotContain("not combined", output);
+        Dictionary<string, string> combined = SyntheticProgram.ReadTsv(Path.Join(copy.GameDir, "lift", "reports", "PROG.EXE.combined.tsv"))
+            .Single(row => row["start"] == SyntheticProgram.FunctionStart);
+        Assert.Equal(("one-case:1 (unnamed):3", "4", "4"), (combined["recordings"], combined["cases"], combined["agree"]));
+        Assert.Equal(("2", "2", ""), (combined["branch outcomes"], combined["reached"], combined["unreached"]));
+        Assert.Contains("lift_recordings\tone-case (unnamed)", File.ReadAllLines(copy.ProvenancePath));
+
+        (exit, output, _) = copy.Run("inventory");
+        Assert.Equal(0, exit);
+        Assert.Contains($"not combined, because no --config names them: the reports in {copy.Reports}", output);
+        Assert.Contains("lift_recordings\tone-case", File.ReadAllLines(copy.ProvenancePath));
+    }
+
+    [Fact]
+    public void InventoryRefusesRecordingsThatDoNotBelongTogether() {
+        using SyntheticProgram copy = _program.CopyTo();
+        string inventory = File.ReadAllText(copy.InventoryPath);
+        string other = Path.Join(copy.Root, "other.json");
+        void Refuses(string message) {
+            (int exit, _, string error) = copy.Run("inventory", "--config", other);
+            Assert.Equal(1, exit);
+            Assert.Contains(message, error);
+            Assert.Equal(inventory, File.ReadAllText(copy.InventoryPath));
+        }
+        copy.WriteConfig(Hash(copy), path: other);
+        Refuses("two configs have no recording name");
+        copy.WriteConfig(new string('0', 64), recording: "other", path: other);
+        Refuses("the configs are about different programs");
+        copy.WriteConfig(Hash(copy), recording: "Not A Name", path: other);
+        Refuses("recording is 'Not A Name'");
+        // A recording that was never checked.
+        copy.WriteConfig(Hash(copy), recording: "other", path: other);
+        Refuses("summary.json");
+        // One that another version of the checker checked.
+        SyntheticProgram.CopyDirectory(copy.Reports, copy.Reports + "@other");
+        string summary = Path.Join(copy.Reports + "@other", "summary.json");
+        File.WriteAllText(summary, File.ReadAllText(summary).Replace(Revisions.Checker, "an older checker", StringComparison.Ordinal));
+        Refuses("with different versions of the checker");
+        // Reports from before the checker listed the outcomes it reached.
+        string functions = Path.Join(copy.Reports + "@other", "functions.tsv");
+        File.WriteAllLines(functions, File.ReadAllLines(functions).Select(line => line[..line.LastIndexOf('\t')]));
+        Refuses("has no column 'reached outcomes'");
+    }
+
+    private static string Hash(SyntheticProgram program) =>
+        Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(program.Executable));
+
+    private static string[] Cases(SyntheticProgram program, string folder) =>
+        [.. Directory.GetDirectories(Path.Join(program.GameDir, "lift", "cases", folder, "1000_0014")).Select(path => Path.GetFileName(path)!).Order()];
+
+    [Fact]
     public void RecordRefusesAProgramWhoseHashIsNotTheConfigs() {
         using SyntheticProgram copy = _program.CopyTo();
         copy.WriteConfig(new string('0', 64));

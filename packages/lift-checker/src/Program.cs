@@ -9,13 +9,14 @@ internal static class Program {
         Usage:
           dinorefurb-lift record --config <file> --game-dir <dir> --installed <dir> --work <dir> [--cd <image>] [--frames <dir>] [--repository <dir>]
           dinorefurb-lift check --config <file> --game-dir <dir> --installed <dir> --work <dir> [--cd <image>] [--function SSSS:OOOO] [--repository <dir>]
-          dinorefurb-lift inventory --config <file> --game-dir <dir> [--repository <dir>]
+          dinorefurb-lift inventory --config <file> [--config <file> ...] --game-dir <dir> [--repository <dir>]
           dinorefurb-lift version
 
         --repository is the restoration's checkout (default: the current directory); the inventory is
         coverage/<build>/<inventoryFile>.tsv in it. Cases, the generated code and the reports go to
         <game-dir>/lift/; the run's C: folder and Spice86's dump go to --work. --cd is the CD image
-        (.cue, .iso) for the config's cdDrive, and is only read.
+        (.cue, .iso) for the config's cdDrive, and is only read. A program with several recordings has a
+        config for each; inventory takes all of them and combines their reports.
         """;
 
     public static int Main(string[] args) => Run(args, Console.Out, Console.Error);
@@ -42,13 +43,23 @@ internal static class Program {
             return 2;
         }
         Dictionary<string, string> options = [];
+        List<string> configPaths = [];
         for (int i = 1; i < args.Length; i++) {
             if (!args[i].StartsWith("--", StringComparison.Ordinal) || !known.Contains(args[i][2..]) || i + 1 >= args.Length) {
                 error.WriteLine($"unexpected argument {args[i]}");
                 error.WriteLine(Usage);
                 return 2;
             }
-            options[args[i][2..]] = args[++i];
+            string name = args[i][2..];
+            options[name] = args[++i];
+            if (name == "config") {
+                configPaths.Add(args[i]);
+            }
+        }
+        if (configPaths.Count > 1 && args[0] != "inventory") {
+            error.WriteLine($"{args[0]} takes one --config");
+            error.WriteLine(Usage);
+            return 2;
         }
         try {
             LiftConfig config = LiftConfig.Load(Required(options, "config"));
@@ -63,7 +74,7 @@ internal static class Program {
                         .Run(Required(options, "installed"), Required(options, "work"), options.GetValueOrDefault("function"), options.GetValueOrDefault("cd"));
                     break;
                 default:
-                    InventoryUpdate.Run(config, paths, output);
+                    InventoryUpdate.Run([.. configPaths.Select(LiftConfig.Load)], paths, output);
                     break;
             }
             return 0;

@@ -33,4 +33,7 @@ internal sealed class LiftPaths {
     public string Cases(LiftConfig config) => Path.Join(LiftRoot, "cases", config.FileKey);
     public string Generated(LiftConfig config) => Path.Join(LiftRoot, "generated", config.FileKey);
     public string Reports(LiftConfig config) => Path.Join(LiftRoot, "reports", config.FileKey);
+
+    /// <summary>What <c>inventory</c> found over all the recordings it was given.</summary>
+    public string CombinedReport(LiftConfig config) => Path.Join(LiftRoot, "reports", config.ProgramKey + ".combined.tsv");
 }
