@@ -64,6 +64,11 @@ internal sealed class Recorder {
         if (Directory.Exists(generated)) {
             Directory.Delete(generated, recursive: true);
         }
+        // The reports are about the cases and the code deleted above, and inventory would still combine them.
+        string reports = _paths.Reports(_config);
+        if (Directory.Exists(reports)) {
+            Directory.Delete(reports, recursive: true);
+        }
         using EmulatorSession session = EmulatorSession.Create(_config, driveC, dump, cdImage);
         _session = session;
         Machine machine = session.Machine;

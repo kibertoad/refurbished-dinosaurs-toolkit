@@ -396,12 +396,38 @@ public sealed class EndToEndTests(RecordedProgram recorded) : IClassFixture<Reco
             .Single(row => row["start"] == SyntheticProgram.FunctionStart);
         Assert.Equal(("one-case:1 (unnamed):3", "4", "4"), (combined["recordings"], combined["cases"], combined["agree"]));
         Assert.Equal(("2", "2", ""), (combined["branch outcomes"], combined["reached"], combined["unreached"]));
+        Assert.Equal(("", ""), (combined["indirect jumps"], combined["decode problem"]));
         Assert.Contains("lift_recordings\tone-case (unnamed)", File.ReadAllLines(copy.ProvenancePath));
 
         (exit, output, _) = copy.Run("inventory");
         Assert.Equal(0, exit);
-        Assert.Contains($"not combined, because no --config names them: the reports in {copy.Reports}", output);
+        Assert.Contains("not combined, because no --config names them: (unnamed)" + Environment.NewLine, output);
         Assert.Contains("lift_recordings\tone-case", File.ReadAllLines(copy.ProvenancePath));
+
+        // One recorded and not checked is named as well, and one of another build with the same inventory file is not.
+        Directory.Delete(copy.Reports, recursive: true);
+        string otherBuild = copy.Reports + "@other-build";
+        SyntheticProgram.CopyDirectory(copy.Reports + "@one-case", otherBuild);
+        string summary = Path.Join(otherBuild, "summary.json");
+        File.WriteAllText(summary, File.ReadAllText(summary).Replace("BLD-TEST-1.0", "BLD-TEST-2.0", StringComparison.Ordinal));
+        (exit, output, _) = copy.Run("inventory");
+        Assert.Equal(0, exit);
+        Assert.Contains("not combined, because no --config names them: (unnamed) (not checked since its record)" + Environment.NewLine, output);
+    }
+
+    [Fact]
+    public void InventoryRefusesARecordingMadeAgainAfterItsLastCheck() {
+        using SyntheticProgram copy = _program.CopyTo();
+        string inventory = File.ReadAllText(copy.InventoryPath);
+        Assert.Equal(0, copy.Run("record").Exit);
+        // A check of one function is not a full check.
+        Assert.Equal(0, copy.Run("check", "--function", SyntheticProgram.FunctionStart).Exit);
+        (int exit, _, string error) = copy.Run("inventory");
+        Assert.Equal(1, exit);
+        Assert.Contains("the recording (unnamed) has no full check since its last record: run check", error);
+        Assert.Equal(inventory, File.ReadAllText(copy.InventoryPath));
+        Assert.Equal(0, copy.Run("check").Exit);
+        Assert.Equal(0, copy.Run("inventory").Exit);
     }
 
     [Fact]
@@ -423,7 +449,7 @@ public sealed class EndToEndTests(RecordedProgram recorded) : IClassFixture<Reco
         Refuses("recording is 'Not A Name'");
         // A recording that was never checked.
         copy.WriteConfig(Hash(copy), recording: "other", path: other);
-        Refuses("summary.json");
+        Refuses("the recording other has no full check");
         // One that another version of the checker checked.
         SyntheticProgram.CopyDirectory(copy.Reports, copy.Reports + "@other");
         string summary = Path.Join(copy.Reports + "@other", "summary.json");

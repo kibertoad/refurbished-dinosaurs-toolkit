@@ -111,8 +111,9 @@ either: its code is in the method of the function before. When two programs call
 functions at one address, the generator has a method for each, and `check` takes the one that starts
 with the instruction the checked program was entered at. Two builds whose configs name the same
 `inventoryFile` share these folders, so `check` and `inventory` refuse files that another build's
-record or check left there. `record` deletes the last record's cases and generated code before the
-run, and fails when Spice86 generated no code from it.
+record or check left there. `record` deletes the last record's cases and generated code, and the
+reports about them, before the run, and fails when Spice86 generated no code from it. So after a
+`record`, `inventory` needs a full `check` again.
 
 A program with several recordings, such as one route that talks to people and one that fights, has a
 config for each, with its own `recording` name. Then `<file>` in the folders above and below is
@@ -238,14 +239,20 @@ configs must name the same build, inventory file and SHA-256, and all recordings
 same version of the checker. A function is `none` when no recording has a method for it, and `stuck`
 when the harness could not run a case of any recording. The generated code of a recording has only the
 paths that the recording took. So `verified` needs one recording whose code was checked on every branch
-outcome, and no recording with a case that disagrees. Branches that two recordings reached do not add
+outcome that any recording lists, no recording with a case that disagrees, and no recording with an
+indirect jump or a decode problem in the function. Branches that two recordings reached do not add
 up to it ([ADR 0058](https://github.com/kibertoad/refurbished-dinosaurs-toolkit/blob/main/docs/decisions/0058-separate-lift-recordings.md)).
 
 The provenance file gets a `lift_recordings` line with the names, when a config has one. The report
 `GAME_DIR/lift/reports/<file>.combined.tsv` has, per function that is not `excluded`, the recordings with
-cases and their number, the sums of the cases, and the branch outcomes that some recording and no
-recording reached. `inventory` replaces all the states, so give it the config of every recording. It
-names the reports of other recordings that it finds in `GAME_DIR` and left out.
+cases and their number, the sums of the cases, the branch outcomes that some recording and no
+recording reached, the indirect jumps, and where the body did not decode to its end. A function with
+an indirect jump or a decode problem can have paths that the outcomes do not list, so the printed count
+of functions with every branch outcome reached leaves it out. `inventory` replaces all the states, so
+give it the config of every recording. It names the other recordings of the same build and SHA-256 that
+it finds in `GAME_DIR` and left out, and says which of them have no full check since their last `record`.
+Two builds that share an inventory file share the combined report too, which is about the build that
+`inventory` ran for last.
 
 ## The config
 

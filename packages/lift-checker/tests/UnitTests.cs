@@ -240,6 +240,19 @@ public sealed class InventoryUpdateTests {
     }
 
     [Fact]
+    public void AFunctionWhoseCodeAnotherRecordingChangedIsNotVerified() {
+        static string State(params string[][] reports) => InventoryUpdate.Decide(reports, hasGaps: false).State;
+        string both = "1000:0012:taken 1000:0012:not-taken";
+        string[] whole = Report(reachedOutcomes: both);
+        Assert.Equal("verified", State(whole, Report(reached: 1, reachedOutcomes: "1000:0012:taken", unreachedOutcomes: "1000:0012:not-taken")));
+        // The other recording's code has a branch that the whole one's does not.
+        Assert.Equal("lifted", State(whole, Report(outcomes: 4, reached: 3,
+            reachedOutcomes: both + " 1000:0018:taken", unreachedOutcomes: "1000:0018:not-taken")));
+        Assert.Equal("lifted", State(whole, Report(reachedOutcomes: both, indirect: "1000:0020")));
+        Assert.Equal("lifted", State(whole, Report(reachedOutcomes: both, decode: "1000:0020 does not decode")));
+    }
+
+    [Fact]
     public void RecordingsAddUpTheirCasesAndTheBranchesTheyReached() {
         CombinedFunction function = CombinedFunction.Of("1000:0010", [
             ("walk", Report(cases: 3, agree: 3, reached: 1, reachedOutcomes: "1000:0012:taken", unreachedOutcomes: "1000:0012:not-taken")),
@@ -249,5 +262,24 @@ public sealed class InventoryUpdateTests {
         Assert.Equal((5, 4, 1), (function.Cases, function.Agreeing, function.Disagreeing));
         Assert.Equal(2, function.Reached);
         Assert.Equal(["1000:0018:not-taken", "1000:0018:taken"], function.Unreached);
+        Assert.False(function.FullyCovered);
+    }
+
+    [Fact]
+    public void ACombinedFunctionIsFullyCoveredOnlyWhenItsBranchesAreAllKnown() {
+        static CombinedFunction Combined(string indirect = "", string decode = "") => CombinedFunction.Of("1000:0010", [
+            ("walk", Report(reached: 1, reachedOutcomes: "1000:0012:taken", unreachedOutcomes: "1000:0012:not-taken")),
+            ("talk", Report(reached: 1, reachedOutcomes: "1000:0012:not-taken", unreachedOutcomes: "1000:0012:taken", indirect: indirect, decode: decode))]);
+        Assert.True(Combined().FullyCovered);
+
+        CombinedFunction jumps = Combined(indirect: "1000:0020");
+        Assert.Empty(jumps.Unreached);
+        Assert.Equal(["1000:0020"], jumps.IndirectJumps);
+        Assert.False(jumps.FullyCovered);
+
+        CombinedFunction stopped = Combined(decode: "0170:0020 does not decode");
+        Assert.Empty(stopped.Unreached);
+        Assert.Equal(["talk: 0170:0020 does not decode"], stopped.DecodeProblems);
+        Assert.False(stopped.FullyCovered);
     }
 }

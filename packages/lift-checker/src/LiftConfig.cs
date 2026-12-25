@@ -115,7 +115,10 @@ internal sealed partial class LiftConfig {
     public string FileKey => Recording is null ? ProgramKey : $"{ProgramKey}@{Recording}";
 
     /// <summary>How messages and reports name this recording.</summary>
-    public string RecordingLabel => Recording ?? "(unnamed)";
+    public string RecordingLabel => Recording ?? UnnamedLabel;
+
+    /// <summary>The label of a recording whose config has no name.</summary>
+    public const string UnnamedLabel = "(unnamed)";
 
     [GeneratedRegex(@"\A[a-z0-9][a-z0-9-]*\z")]
     private static partial Regex RecordingName();
