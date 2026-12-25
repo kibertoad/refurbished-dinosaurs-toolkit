@@ -223,7 +223,7 @@ coverage and controls.
 Ghidra finds code by following calls and jumps, so an inventory misses functions a program reaches
 in another way. In a real-mode DOS program these are the interrupt handlers it installs and the
 functions it calls through a pointer, such as the callbacks in a menu table. Ghidra also continues
-past an INT 21h that ends the program, and reads the data after it as code of the last function.
+past an INT that ends the program, and reads the data after it as code of the last function.
 
 `ReportDosCodeRoots` finds both in an analysed program:
 
@@ -232,8 +232,9 @@ past an INT 21h that ends the program, and reads the data after it as code of th
   -scriptPath (scientific-method-engine ghidra-scripts) -postScript ReportDosCodeRoots.java
 ```
 
-Copy the text after each `root: ` into a file whose first line is `kind`, `address` and `reason`,
-separated by tabs:
+Copy the text after each `root: `, without the ` (GhidraScript)` that Ghidra's log adds to the end of
+every line, into a file whose first line is `kind`, `address` and `reason`. Keep the tabs between
+the cells:
 
 ```text
 kind	address	reason
@@ -244,7 +245,14 @@ function	1000:0456	handler of interrupt 09h, set at 1000:0400
 The report also lists the places it cannot decide, such as `CALL BX`. Read each of them, find the
 table or the instructions that set the pointer, and add a `function` row for each target, with the
 table's address as the reason. A target that lies in another file, such as a sound driver the
-program loads, belongs in that file's inventory.
+program loads, belongs in that file's inventory. A handler whose first instruction is an exit gets
+two rows, one of each kind.
+
+Ghidra starts a segment at each paragraph a relocation names, and such a paragraph can lie inside a
+larger code segment. A `CS is not shown to be` line means that a decoded call, jump or run of
+straight code reaches that segment with another CS, or a near one leaves it for another segment. The
+report sees no other sign of this, so check that a listed handler begins as one, for example by
+saving registers.
 
 Then import the program into a new project with the list, which has to be applied before the
 analysis runs:
@@ -254,15 +262,25 @@ analysis runs:
   -scriptPath (scientific-method-engine ghidra-scripts) -preScript ApplyCodeRoots.java $roots
 ```
 
-Its log must have the line `Applied N exits and N functions.` Run the report again on the new
-project, since a function it added can install handlers and call through pointers of its own. The
-list is complete when the report has no `root:` line and every other line has been read. Commit the
-list, which holds only addresses and your own words, beside the inventory's other inputs.
+Its log must have the line `Applied N exits and N functions.` When a row cannot be applied, the script
+fails with the reason, undoes the rows before it, and stops the headless run before the analysis.
+Import into another new project with the corrected list. The script also refuses a program that is
+already analysed, since functions made there keep the bytes read past an exit.
+
+A raw COM file imported with Ghidra's binary loader (language `x86:LE:16:Real Mode`, base address
+`1000:0100`) has no entry point, so give its list the row `function`, `1000:0100`, `entry` from the
+start. DOS starts a COM program with DS equal to CS, which the report does not assume.
+
+Run the report again on the new project, since a function it added can install handlers and call
+through pointers of its own. The list is complete when the report has no `root:` line, does not say
+that it stopped printing, and every other line has been read. Commit the list, which holds only
+addresses and your own words, beside the inventory's other inputs.
 
 The report reads constants back over at most 12 instructions and only within straight code. It does
-not see a handler written straight into the interrupt table, or a program that ends in another way
-than INT 20h and INT 21h functions 00h, 31h and 4Ch. A function that ran in the original and is
-missing from the inventory shows such a gap.
+not see a handler written straight into the interrupt table, a jump made by pushing an address and
+returning to it, or a program that ends in another way than INT 20h, INT 27h and INT 21h functions
+00h, 31h and 4Ch. A function that ran in the original and is missing from the inventory shows such a
+gap.
 
 ## Exporting a function inventory
 

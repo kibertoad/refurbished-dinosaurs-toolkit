@@ -3,20 +3,21 @@
 
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
+import java.util.Set;
 
 import ghidra.app.cmd.disassemble.DisassembleCommand;
-import ghidra.app.script.GhidraScript;
+import ghidra.app.util.headless.HeadlessScript;
 import ghidra.program.model.address.Address;
 import ghidra.program.model.address.AddressSet;
 import ghidra.program.model.listing.FlowOverride;
 import ghidra.program.model.listing.Function;
 import ghidra.program.model.listing.Instruction;
+import ghidra.program.util.GhidraProgramUtilities;
 
-public class ApplyCodeRoots extends GhidraScript {
+/** A HeadlessScript, because analyzeHeadless analyses the program after any other kind of script has failed. */
+public class ApplyCodeRoots extends HeadlessScript {
     private static final String HEADER = "kind\taddress\treason";
 
     @Override
@@ -25,13 +26,18 @@ public class ApplyCodeRoots extends GhidraScript {
         if (arguments.length != 1) {
             throw new IllegalArgumentException("Supply the path of the program's code roots, a .tsv file.");
         }
+        if (GhidraProgramUtilities.isAnalyzed(currentProgram)) {
+            throw new IllegalStateException("The program is already analysed. Import it into a new project.");
+        }
         List<String> lines = Files.readAllLines(Path.of(arguments[0]));
-        if (lines.isEmpty() || !lines.get(0).equals(HEADER)) {
+        // A file saved with a UTF-8 byte order mark keeps it on its first line.
+        if (lines.isEmpty() || !lines.get(0).replaceFirst("^\uFEFF", "").equals(HEADER)) {
             throw new IllegalArgumentException("The first line must be kind, address and reason, separated by tabs.");
         }
 
-        // Every row is checked before anything changes, so a refused list leaves the program as it was.
-        Map<Address, String> kinds = new LinkedHashMap<>();
+        // An address can be both, as a handler whose first instruction is INT 20h is.
+        Set<Address> exits = new LinkedHashSet<>();
+        Set<Address> functions = new LinkedHashSet<>();
         for (int i = 1; i < lines.size(); i++) {
             String[] cells = lines.get(i).split("\t", -1);
             String where = "Line " + (i + 1) + ": ";
@@ -45,26 +51,30 @@ public class ApplyCodeRoots extends GhidraScript {
             if (address == null || !currentProgram.getMemory().getLoadedAndInitializedAddressSet().contains(address)) {
                 throw new IllegalArgumentException(where + cells[1] + " is not in the program's initialized memory.");
             }
-            if (kinds.putIfAbsent(address, cells[0]) != null) {
-                throw new IllegalArgumentException(where + cells[1] + " is listed twice.");
+            if (!(cells[0].equals("exit") ? exits : functions).add(address)) {
+                throw new IllegalArgumentException(where + "the " + cells[0] + " " + cells[1] + " is listed twice.");
             }
             if (cells[0].equals("exit")) {
                 byte[] code = getBytes(address, 2);
-                if (code[0] != (byte) 0xCD || (code[1] != 0x20 && code[1] != 0x21)) {
-                    throw new IllegalArgumentException(where + "no INT 20h or INT 21h at " + cells[1] + ".");
+                if (code[0] != (byte) 0xCD || (code[1] != 0x20 && code[1] != 0x21 && code[1] != 0x27)) {
+                    throw new IllegalArgumentException(where + "no INT 20h, INT 21h or INT 27h at " + cells[1] + ".");
                 }
             }
         }
 
+        try {
+            apply(exits, functions);
+        } catch (Exception failure) {
+            // Undoes the rows applied so far, so a refused list leaves the program as it was.
+            end(false);
+            throw failure;
+        }
+        println("Applied " + exits.size() + " exits and " + functions.size() + " functions.");
+    }
+
+    private void apply(Set<Address> exits, Set<Address> functions) throws Exception {
         // Exits come first, so that no function made here reads past one.
-        List<Address> functions = new ArrayList<>();
-        int exits = 0;
-        for (Map.Entry<Address, String> root : kinds.entrySet()) {
-            Address address = root.getKey();
-            if (root.getValue().equals("function")) {
-                functions.add(address);
-                continue;
-            }
+        for (Address address : exits) {
             // Only the interrupt itself is decoded, so that the analysis meets it with its override.
             new DisassembleCommand(address, new AddressSet(address, address.add(1)), false)
                 .applyTo(currentProgram, monitor);
@@ -76,7 +86,6 @@ public class ApplyCodeRoots extends GhidraScript {
             if (exit.hasFallthrough()) {
                 throw new IllegalStateException("The exit at " + address + " still falls through.");
             }
-            exits++;
         }
         for (Address address : functions) {
             disassemble(address);
@@ -85,6 +94,5 @@ public class ApplyCodeRoots extends GhidraScript {
                 throw new IllegalStateException("Could not create a function at " + address + ".");
             }
         }
-        println("Applied " + exits + " exits and " + functions.size() + " functions.");
     }
 }
