@@ -53,11 +53,12 @@ export const AREAS = {
   // The action runs the checker from its source and installs Kaitai through setup-kaitai.
   documentationAction: ["actions/check-documentation/", "actions/setup-kaitai/", "packages/standard-checker/"],
   softwareOpenGl: ["actions/setup-software-opengl/"],
-  // The scripts and their helper classes, and the Java harness that the job runs against the
+  // The scripts and their helper classes, the check script of ghidra-patch, and the Java harness that the job runs against the
   // helpers. They sit in the engine's package, so a change to them also runs the engine and
   // TypeScript jobs through the engine's prefix.
   ghidraScripts: [
     "packages/scientific-method-engine/src/scientific_method_engine/ghidra/",
+    "packages/scientific-method-engine/src/scientific_method_engine/ghidra_patches/",
     "packages/scientific-method-engine/tests/java/",
   ],
 } satisfies Record<string, string[]>;

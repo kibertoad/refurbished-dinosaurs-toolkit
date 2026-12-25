@@ -33,6 +33,14 @@ ghidra-scripts` prints their directory, for Ghidra's `-scriptPath`:
   -scriptPath (scientific-method-engine ghidra-scripts) -postScript ReportReferences.java 0x1234
 ```
 
+Ghidra 12.2 reads `CS:` operands of a real-mode program from the wrong segment. `ghidra-patch` makes a
+copy of the release with a fix for that, and the release stays as it is
+([Real-mode programs need a patched Ghidra](https://github.com/kibertoad/refurbished-dinosaurs-toolkit/blob/main/docs/ghidra-workflow.md#real-mode-programs-need-a-patched-ghidra)):
+
+```powershell
+scientific-method-engine ghidra-patch C:\tools\ghidra_12.2_PUBLIC C:\tools\ghidra_12.2_real-mode
+```
+
 Addresses are Ghidra addresses (`0x00401000`, or `1028:d820` for segmented programs). Report scripts
 print to the analyzer log and cap their output. `ReportScalarConstants`, `ReportCallsToRange`,
 `ReportConstantFirstArgumentCalls` and `ReportCallSitesWithScalars` say when a cap stopped their scan,

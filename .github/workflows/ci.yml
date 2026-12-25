@@ -191,7 +191,8 @@ jobs:
           name: disc-archiver-${{ matrix.os }}
           path: ${{ runner.temp }}/bundle/*.zip
           retention-days: 7
-  # Compiles the Ghidra scripts and their helper classes against the jars of a pinned Ghidra
+  # Compiles the Ghidra scripts, their helper classes and the script that ghidra-patch checks a copy
+  # with, against the jars of a pinned Ghidra
   # release. Running them headless on real programs stays local.
   ghidra-scripts:
     name: Ghidra scripts
@@ -250,10 +251,11 @@ jobs:
         env:
           GHIDRA_LIB: ${{ runner.temp }}/ghidra-lib
           SCRIPTS: packages/scientific-method-engine/src/scientific_method_engine/ghidra
+          PATCHES: packages/scientific-method-engine/src/scientific_method_engine/ghidra_patches
         run: |
           classpath="$(find "$GHIDRA_LIB" -path '*/lib/*.jar' | paste -sd ':')"
           if [ -z "$classpath" ]; then echo "No Ghidra jars under $GHIDRA_LIB." >&2; exit 1; fi
-          javac -proc:none -nowarn -d "$RUNNER_TEMP/ghidra-classes" -cp "$classpath" "$SCRIPTS"/*.java "$SCRIPTS"/*/*.java
+          javac -proc:none -nowarn -d "$RUNNER_TEMP/ghidra-classes" -cp "$classpath" "$SCRIPTS"/*.java "$SCRIPTS"/*/*.java "$PATCHES"/*.java
           javac -proc:none -nowarn -d "$RUNNER_TEMP/ghidra-classes" -cp "$RUNNER_TEMP/ghidra-classes" packages/scientific-method-engine/tests/java/QueryBatchHarness.java
           java -cp "$RUNNER_TEMP/ghidra-classes" QueryBatchHarness
   # Runs the check-documentation action as a restoration would, against the test fixture, so the

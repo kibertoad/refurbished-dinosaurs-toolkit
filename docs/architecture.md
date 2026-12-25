@@ -71,6 +71,8 @@ Analyses instructions and emits `bounded-x86-v1` reports.
   ghidra-scripts` prints their directory for `analyzeHeadless -scriptPath`.
   `RunQueryPlan` composes bounded read-only reporters in that same session with an
   audit and per-target controls ([query plans](query-plans.md)).
+- Carries fixes that Ghidra has not released as diffs. `ghidra-patch` applies them to a copy of a
+  Ghidra release and checks the copy (ADR 0057).
 - Run directly, it trusts whatever relocation data a config supplies, so direct use is limited to
   synthetic inputs, PE32 sources and already checked mappings.
 

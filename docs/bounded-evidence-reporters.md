@@ -145,7 +145,9 @@ and PE32 inputs only, `python -m scientific_method_engine <command> <config.json
 | `unpack` | writes the unpacked form of an LZEXE 0.90 or 0.91, an EXEPACK or a PKLITE 1.00 to 2.01 executable and gives the `size`, `xxh3`, `format` and `tool` of a build's `unpacked` item (reader only, no engine) | [unpacking packed executables](#unpacking-packed-executables) |
 
 The engine also has `scientific-method-engine ghidra-scripts`, which prints the directory of the
-packaged Ghidra scripts (see the engine's README for the list).
+packaged Ghidra scripts (see the engine's README for the list), and `scientific-method-engine
+ghidra-patch`, which makes a copy of Ghidra 12.2 that reads `CS:` operands of real-mode programs
+right ([the Ghidra workflow](ghidra-workflow.md#real-mode-programs-need-a-patched-ghidra)).
 
 All engine commands return JSON with the input fingerprint and schema `bounded-x86-v1`;
 `pointers`, `table`, `bodies` and `imports` return their own objects, described in their sections.

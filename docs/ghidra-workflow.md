@@ -26,6 +26,32 @@ Typical headless invocation:
   -deleteProject
 ```
 
+## Real-mode programs need a patched Ghidra
+
+Ghidra 12.2 computes CS from an instruction's address, as if every segment started on a 64 KB
+boundary. In a real-mode program with several code segments it then reads `CS:` operands and jump
+tables from the wrong segment, and function bodies come out missing or wrong. The fix is
+[ghidra#9703](https://github.com/NationalSecurityAgency/ghidra/pull/9703), which is not in a release.
+
+```powershell
+$env:JAVA_HOME = '<JDK 25>'
+scientific-method-engine ghidra-patch C:\tools\ghidra_12.2_PUBLIC C:\tools\ghidra_12.2_real-mode
+```
+
+The command copies the release, applies the fix to the copy, and compiles the x86 languages and one
+Java class with the tools of the release and the JDK. It then analyses a small program of its own
+that stock Ghidra gets wrong, and the copy gets its name only when the result is right. The check
+runs with Ghidra settings of its own, so another Ghidra can stay open meanwhile. The command prints a
+label for the copy, such as `ghidra-12.2-with-ghidra-pr9703-0edf3a0b1b`. Start the snapshot
+identifier of an inventory with it, since the inventory's `tool_version` says `12.2` either way.
+
+Start from an unchanged Ghidra 12.2 release. The command checks the hashes of the three files that the
+fix changes, and refuses a release with anything of its own in `Ghidra/patch`. It does not check the
+other files. The new directory must not exist, and the copy needs about 900 MB. Its path can have
+ASCII letters, digits, spaces and `. _ - + ~ @` only, since Ghidra fails with others. On Windows,
+`JAVA_HOME` cannot have `;`, `^`, `!` or non-ASCII letters. When a Ghidra release has the fix, use that
+release and export the inventories again.
+
 ## Checking that a headless run produced evidence
 
 `analyzeHeadless` can exit with code 0 and report a saved project after a script failed to compile
