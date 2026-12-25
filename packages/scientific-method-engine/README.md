@@ -101,7 +101,7 @@ argument lists with the evidence that justifies them):
 
 | Script | Arguments | Changes |
 |---|---|---|
-| `ApplyCodeRoots` | path of a list of code roots | before the analysis, marks each listed DOS exit as not returning and creates a function at each listed address ([Code that no call or jump leads to](https://github.com/kibertoad/refurbished-dinosaurs-toolkit/blob/main/docs/ghidra-workflow.md#code-that-no-call-or-jump-leads-to)). A list with a row it cannot apply changes nothing and stops the headless run before the analysis. It refuses a program that is already analysed |
+| `ApplyCodeRoots` | path of a list of code roots | before the analysis, marks each listed DOS exit as not returning, gives each listed indirect jump its listed targets and creates a function at each listed address ([Code that no call or jump leads to](https://github.com/kibertoad/refurbished-dinosaurs-toolkit/blob/main/docs/ghidra-workflow.md#code-that-no-call-or-jump-leads-to)). A list with a row it cannot apply changes nothing and stops the headless run before the analysis. It refuses a program that is already analysed |
 | `CreateFunctions` | one or more entry addresses | creates functions at indirect-call targets Ghidra missed |
 | `RecoverCitedFunctions` | file of 8-digit hex addresses, optional CSV column | disassembles and creates a function at each address inside executable memory |
 | `ClearNoReturnFunctions` | one or more addresses | clears a wrong no-return flag on each containing function |
