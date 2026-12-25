@@ -26,6 +26,29 @@ Typical headless invocation:
   -deleteProject
 ```
 
+## Real-mode programs need a patched Ghidra
+
+Ghidra 12.2 computes CS from an instruction's address, as if every segment started on a 64 KB
+boundary. In a real-mode program with several code segments it then reads `CS:` operands and jump
+tables from the wrong segment, and function bodies come out missing or wrong. The fix is
+[ghidra#9703](https://github.com/NationalSecurityAgency/ghidra/pull/9703), which is not in a release.
+
+```powershell
+$env:JAVA_HOME = '<JDK 25>'
+scientific-method-engine ghidra-patch C:\tools\ghidra_12.2_PUBLIC C:\tools\ghidra_12.2_real-mode
+```
+
+The command copies the release, applies the fix to the copy, and compiles the x86 languages and one
+Java class with the tools of the release and the JDK. It then analyses a small program of its own
+that stock Ghidra gets wrong, and the copy gets its name only when the result is right. It prints a
+label for the copy, such as `ghidra-12.2-with-ghidra-pr9703-0edf3a0b1b`. Start the snapshot
+identifier of an inventory with it, since the inventory's `tool_version` says `12.2` either way.
+
+It accepts only an unchanged Ghidra 12.2 release, whose files it checks by hash. The output
+directory must not exist, and the copy needs about 900 MB. On Windows neither path may have any of
+`( ) , ; = & ^ % !`, which Ghidra's `.bat` files cannot take. When a Ghidra release has the fix, use that release and export
+the inventories again.
+
 ## Checking that a headless run produced evidence
 
 `analyzeHeadless` can exit with code 0 and report a saved project after a script failed to compile

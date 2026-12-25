@@ -1,0 +1,136 @@
+--- a/source/ghidra/program/util/SymbolicPropogator.java
++++ b/source/ghidra/program/util/SymbolicPropogator.java
+@@ -81,6 +81,8 @@ public class SymbolicPropogator {
+ 	/* maximum instructions along to continue along a path that has been followed already */
+ 	private static final int MAX_EXTRA_INSTRUCTION_FLOW = 16;
+ 
++	private static final String SEGMENT_PAYLOAD_NAME = "segment_pcode";
++
+ 	private static int LRU_SIZE = 4096;
+ 
+ 	/** NOTE: most of these caches are to reduce contention on the program lock to enable better threading.
+@@ -1902,12 +1904,20 @@ private PcodeOp[] doCallOtherPcodeInjection(Instruction instr, Varnode ins[], Va
+ 			return null;
+ 		}
+ 
++		AddressSpace space = instr.getAddress().getAddressSpace().getPhysicalSpace();
++		boolean isRealModeSegment = payload.getName().equals(SEGMENT_PAYLOAD_NAME) &&
++			space instanceof SegmentedAddressSpace && !(space instanceof ProtectedAddressSpace);
+ 		ArrayList<Varnode> inputs = new ArrayList<Varnode>();
+ 		for (int i = 1; i < ins.length; i++) {
+ 			Varnode vval = context.getValue(ins[i], evaluator);
+ 			if (vval == null || !context.isConstant(vval)) {
+ 				return checkSegmentCallOther(payload, instr, ins, out);
+ 			}
++			// segment 0 is valid in real mode, unlike the null selector in protected mode
++			if (isRealModeSegment && i == 1 && context.isRegister(ins[i]) &&
++				context.isSuspectConstant(vval) && vval.getOffset() == 0) {
++				vval = context.createConstantVarnode(0, vval.getSize());
++			}
+ 			inputs.add(vval);
+ 		}
+ 
+@@ -1932,7 +1942,7 @@ private PcodeOp[] doCallOtherPcodeInjection(Instruction instr, Varnode ins[], Va
+ 
+ 	private PcodeOp[] checkSegmentCallOther(InjectPayload payload, Instruction instr, Varnode[] ins,
+ 			Varnode out) {
+-		if (!payload.getName().equals("segment_pcode")) {
++		if (!payload.getName().equals(SEGMENT_PAYLOAD_NAME)) {
+ 			return null;
+ 		}
+ 		if (ins.length != 3) {
+@@ -1973,7 +1983,7 @@ private InjectPayload findPcodeInjection(Program prog, PcodeInjectLibrary snippe
+ 		// segment is special named injection
+ 		if ("segment".equals(opName)) {
+ 			payload =
+-				snippetLibrary.getPayload(InjectPayload.EXECUTABLEPCODE_TYPE, "segment_pcode");
++				snippetLibrary.getPayload(InjectPayload.EXECUTABLEPCODE_TYPE, SEGMENT_PAYLOAD_NAME);
+ 		}
+ 		else {
+ 			payload = snippetLibrary.getPayload(InjectPayload.CALLOTHERFIXUP_TYPE, opName);
+--- a/Ghidra/Processors/x86/data/languages/ia.sinc
++++ b/Ghidra/Processors/x86/data/languages/ia.sinc
+@@ -1105,7 +1105,7 @@ addr64: [Base64 + Index64*ss + simm32_64] is mod=2 & r_m=4; Index64 & Base64 & s
+ addr64: [Base64 + Index64*ss]			is mod=2 & r_m=4; Index64 & Base64 & ss; imm32=0   { local tmp=Base64+Index64*ss; export tmp; }
+ @endif
+ 
+-currentCS: CS is protectedMode=0 & CS { tmp:4 = (inst_next >> 4) & 0xf000; CS = tmp:2; export CS; }
++currentCS: CS is protectedMode=0 & CS { export CS; }
+ currentCS: CS is protectedMode=1 & CS { tmp:4 = (inst_next >> 16) & 0xffff; CS = tmp:2; export CS; }
+  
+ segWide: is segover=0		        { export 0:$(SIZE); }
+@@ -2949,10 +2949,10 @@ with : lockprefx=0 {
+ @endif
+ 
+ # direct far calls generate an opcode undefined exception in x86-64
+-:CALLF ptr1616      is vexMode=0 & addrsize=0 & opsize=0 & byte=0x9a; ptr1616           { push22(CS); build ptr1616; push22(&:2 inst_next); call ptr1616; }
+-:CALLF ptr1616      is vexMode=0 & addrsize=1 & opsize=0 & byte=0x9a; ptr1616           { push42(CS); build ptr1616; push42(&:2 inst_next); call ptr1616; }
+-:CALLF ptr1632      is vexMode=0 & addrsize=0 & opsize=1 & byte=0x9a; ptr1632           { push22(CS); build ptr1632; push24(&:4 inst_next); call ptr1632; }
+-:CALLF ptr1632      is vexMode=0 & addrsize=1 & opsize=1 & byte=0x9a; ptr1632           { pushseg44(CS); build ptr1632; push44(&:4 inst_next); call ptr1632; }
++:CALLF ptr1616      is vexMode=0 & addrsize=0 & opsize=0 & byte=0x9a; ptr1616           { local callerCS = CS; push22(CS); build ptr1616; push22(&:2 inst_next); call ptr1616; CS = callerCS; }
++:CALLF ptr1616      is vexMode=0 & addrsize=1 & opsize=0 & byte=0x9a; ptr1616           { local callerCS = CS; push42(CS); build ptr1616; push42(&:2 inst_next); call ptr1616; CS = callerCS; }
++:CALLF ptr1632      is vexMode=0 & addrsize=0 & opsize=1 & byte=0x9a; ptr1632           { local callerCS = CS; push22(CS); build ptr1632; push24(&:4 inst_next); call ptr1632; CS = callerCS; }
++:CALLF ptr1632      is vexMode=0 & addrsize=1 & opsize=1 & byte=0x9a; ptr1632           { local callerCS = CS; pushseg44(CS); build ptr1632; push44(&:4 inst_next); call ptr1632; CS = callerCS; }
+ :CALLF addr16       is vexMode=0 & addrsize=0 & opsize=0 & byte=0xff; addr16 & reg_opcode=3 ... { local ptr:$(SIZE) = segment(DS,addr16); local addrptr:$(SIZE) = segment(*:2 (ptr+2),*:2 ptr);
+                                                                                                   push22(CS); push22(&:2 inst_next); call [addrptr]; }
+ :CALLF addr32       is vexMode=0 & addrsize=1 & opsize=0 & byte=0xff; addr32 & reg_opcode=3 ... { local dest:4 = addr32; push42(CS); push42(&:2 inst_next); call [dest]; }
+--- a/Ghidra/Processors/x86/data/languages/x86-16-real.pspec
++++ b/Ghidra/Processors/x86/data/languages/x86-16-real.pspec
+@@ -30,5 +30,57 @@
+     <tracked_set space="ram">
+       <set name="DF" val="0"/>
+     </tracked_set>
++    <!-- Default CS for each 64K of the address space, used where a loader sets none -->
++    <tracked_set space="ram" first="0x00000" last="0x0ffff">
++      <set name="CS" val="0x0000"/>
++    </tracked_set>
++    <tracked_set space="ram" first="0x10000" last="0x1ffff">
++      <set name="CS" val="0x1000"/>
++    </tracked_set>
++    <tracked_set space="ram" first="0x20000" last="0x2ffff">
++      <set name="CS" val="0x2000"/>
++    </tracked_set>
++    <tracked_set space="ram" first="0x30000" last="0x3ffff">
++      <set name="CS" val="0x3000"/>
++    </tracked_set>
++    <tracked_set space="ram" first="0x40000" last="0x4ffff">
++      <set name="CS" val="0x4000"/>
++    </tracked_set>
++    <tracked_set space="ram" first="0x50000" last="0x5ffff">
++      <set name="CS" val="0x5000"/>
++    </tracked_set>
++    <tracked_set space="ram" first="0x60000" last="0x6ffff">
++      <set name="CS" val="0x6000"/>
++    </tracked_set>
++    <tracked_set space="ram" first="0x70000" last="0x7ffff">
++      <set name="CS" val="0x7000"/>
++    </tracked_set>
++    <tracked_set space="ram" first="0x80000" last="0x8ffff">
++      <set name="CS" val="0x8000"/>
++    </tracked_set>
++    <tracked_set space="ram" first="0x90000" last="0x9ffff">
++      <set name="CS" val="0x9000"/>
++    </tracked_set>
++    <tracked_set space="ram" first="0xa0000" last="0xaffff">
++      <set name="CS" val="0xa000"/>
++    </tracked_set>
++    <tracked_set space="ram" first="0xb0000" last="0xbffff">
++      <set name="CS" val="0xb000"/>
++    </tracked_set>
++    <tracked_set space="ram" first="0xc0000" last="0xcffff">
++      <set name="CS" val="0xc000"/>
++    </tracked_set>
++    <tracked_set space="ram" first="0xd0000" last="0xdffff">
++      <set name="CS" val="0xd000"/>
++    </tracked_set>
++    <tracked_set space="ram" first="0xe0000" last="0xeffff">
++      <set name="CS" val="0xe000"/>
++    </tracked_set>
++    <tracked_set space="ram" first="0xf0000" last="0xfffff">
++      <set name="CS" val="0xf000"/>
++    </tracked_set>
++    <tracked_set space="ram" first="0x100000" last="0x10ffef">
++      <set name="CS" val="0x0"/>
++    </tracked_set>
+   </context_data>
+ </processor_spec>

@@ -79,7 +79,8 @@ USAGE = ("Usage: scientific-method-engine <scan-index|operand|operand-candidates
          "callModels[].preservesMemory keeps explicit, bounded pre-call byte scopes across a modeled call; other memory stays unknown.\n"
          "A scope needs a concrete segment; its base may be symbolic, such as BP in an entryFrame query.\n"
          "Each traced path's loops record lists restart edges and what changed between iterations (loopIterationLimit).\n"
-         "       scientific-method-engine ghidra-scripts")
+         "       scientific-method-engine ghidra-scripts\n"
+         "       scientific-method-engine ghidra-patch <Ghidra release> <new directory>")
 
 
 def ghidra_scripts():
@@ -111,6 +112,10 @@ def main(argv):
     from .x86.reports import run_report
     if argv == ["ghidra-scripts"]:
         print(ghidra_scripts())
+        return
+    if argv[:1] == ["ghidra-patch"] and len(argv) == 3:
+        from .ghidra_patch import patch_ghidra
+        print(patch_ghidra(argv[1], argv[2]))
         return
     if len(argv) != 2:
         raise ValueError(USAGE)
