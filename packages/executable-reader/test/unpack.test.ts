@@ -355,6 +355,35 @@ test("a file without a recognized signature or with data after its image is refu
   );
 });
 
+// The two sequences of the 0.91 stub that name it when the signature is gone.
+const stub091 = [
+  [0x0e, "060e1f8b0e0c008bf14e89f78cdb031e0a008ec3fdf3a453"],
+  [0xfc, "0e1fbe58015b83c31089da31ff"],
+] as const;
+
+test("a 0.91 file whose signature was overwritten is recognized by its stub", () => {
+  const signed = lzexe(encode([...text("no signature"), { mark: "end" }]));
+  const stub = 0x20 + signed.readUInt16LE(0x16) * 16;
+  for (const [at, code] of stub091) signed.write(code, stub + at, "hex");
+  const stripped = Buffer.from(signed);
+  stripped.writeUInt32LE(0, 0x1c);
+  const result = unpack(stripped);
+  assert.equal(result.packer, "LZEXE 0.91");
+  assert.deepEqual(result, unpack(signed));
+
+  // Any byte of either sequence changed, or another entry point, leaves the file unrecognized.
+  const compared = stub091.flatMap(([at, code]) => Array.from({ length: code.length / 2 }, (_, i) => stub + at + i));
+  for (const at of [...compared, 0x14]) {
+    const other = Buffer.from(stripped);
+    other[at] = other[at]! ^ 1;
+    assert.throws(() => unpack(other), /No packer the reader unpacks/);
+  }
+  // A stub said to start past the end of the file is no match either.
+  const outside = Buffer.from(stripped);
+  outside.writeUInt16LE(0xf000, 0x16);
+  assert.throws(() => unpack(outside), /No packer the reader unpacks/);
+});
+
 function harness(t: TestContext, data: Buffer) {
   const dir = mkdtempSync(join(tmpdir(), "unpack-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
