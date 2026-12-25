@@ -40,14 +40,17 @@ scientific-method-engine ghidra-patch C:\tools\ghidra_12.2_PUBLIC C:\tools\ghidr
 
 The command copies the release, applies the fix to the copy, and compiles the x86 languages and one
 Java class with the tools of the release and the JDK. It then analyses a small program of its own
-that stock Ghidra gets wrong, and the copy gets its name only when the result is right. It prints a
+that stock Ghidra gets wrong, and the copy gets its name only when the result is right. The check
+runs with Ghidra settings of its own, so another Ghidra can stay open meanwhile. The command prints a
 label for the copy, such as `ghidra-12.2-with-ghidra-pr9703-0edf3a0b1b`. Start the snapshot
 identifier of an inventory with it, since the inventory's `tool_version` says `12.2` either way.
 
-It accepts only an unchanged Ghidra 12.2 release, whose files it checks by hash. The output
-directory must not exist, and the copy needs about 900 MB. On Windows neither path may have any of
-`( ) , ; = & ^ % !`, which Ghidra's `.bat` files cannot take. When a Ghidra release has the fix, use that release and export
-the inventories again.
+Start from an unchanged Ghidra 12.2 release. The command checks the hashes of the three files that the
+fix changes, and refuses a release with anything of its own in `Ghidra/patch`. It does not check the
+other files. The new directory must not exist, and the copy needs about 900 MB. Its path can have
+ASCII letters, digits, spaces and `. _ - + ~ @` only, since Ghidra fails with others. On Windows,
+`JAVA_HOME` cannot have `;`, `^`, `!` or non-ASCII letters. When a Ghidra release has the fix, use that
+release and export the inventories again.
 
 ## Checking that a headless run produced evidence
 

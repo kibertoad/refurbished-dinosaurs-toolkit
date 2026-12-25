@@ -133,14 +133,17 @@ A change to the Ghidra scripts runs the `ghidra-scripts` CI job, which compiles 
 jars of the Ghidra 12.2 release pinned in `.github/workflows/ci.yml`. To compile them locally,
 run the same command with a JDK 25 `javac` against a Ghidra 12.2 install (use `:` in place of
 `;` outside Windows). The second glob takes in the helper classes the scripts share, which sit in package
-directories beside them so that Ghidra does not list them as scripts. A change to the command,
-such as a new glob, goes into both copies:
+directories beside them so that Ghidra does not list them as scripts. The third takes in the script
+with which `ghidra-patch` checks a copy. CI does not run `ghidra-patch` itself, so run it on a real
+release before pushing a change to it or to a patch. A change to the compile command, such as a new
+glob, goes into both copies:
 
 ```sh
 javac -proc:none -nowarn -d "$(mktemp -d)" \
   -cp "$(find "$GHIDRA_HOME/Ghidra" -path '*/lib/*.jar' | paste -sd ';')" \
   packages/scientific-method-engine/src/scientific_method_engine/ghidra/*.java \
-  packages/scientific-method-engine/src/scientific_method_engine/ghidra/*/*.java
+  packages/scientific-method-engine/src/scientific_method_engine/ghidra/*/*.java \
+  packages/scientific-method-engine/src/scientific_method_engine/ghidra_patches/*.java
 ```
 
 The same CI job then compiles `packages/scientific-method-engine/tests/java/QueryBatchHarness.java`

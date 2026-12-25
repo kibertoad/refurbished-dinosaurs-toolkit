@@ -1,7 +1,10 @@
 // Checks the real-mode CS patch on the test program that ghidra-patch writes.
 
+import java.math.BigInteger;
+
 import ghidra.app.script.GhidraScript;
 import ghidra.program.model.address.Address;
+import ghidra.program.model.lang.Register;
 import ghidra.program.model.symbol.Reference;
 import ghidra.program.util.SymbolicPropogator;
 
@@ -14,6 +17,12 @@ public class CheckRealModeCs extends GhidraScript {
         }
         expect("1000:0005", "1000:0040");
         expect("1010:0000", "1010:0040");
+        expect("1010:0008", "0000:046c");
+        Register cs = currentProgram.getRegister("CS");
+        BigInteger fallback = currentProgram.getProgramContext().getValue(cs, toAddr("3000:0000"), false);
+        if (!BigInteger.valueOf(0x3000).equals(fallback)) {
+            throw new IllegalStateException("CS at 3000:0000 is " + fallback + " where no loader set it");
+        }
         println("The real-mode CS patch works.");
     }
 
@@ -26,6 +35,6 @@ public class CheckRealModeCs extends GhidraScript {
             }
             found.append(' ').append(reference.getToAddress());
         }
-        throw new IllegalStateException("The CS: read at " + from + " has no reference to " + to + ", only:" + found);
+        throw new IllegalStateException("The read at " + from + " has no reference to " + to + ", only:" + found);
     }
 }

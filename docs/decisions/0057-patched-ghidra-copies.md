@@ -15,14 +15,16 @@ Ghidra scripts and the inventory export that the restorations use.
 ## Decision
 
 1. The engine carries the fix as a diff, and `ghidra-patch` applies it to a copy of an unchanged
-   release. The toolkit ships no Ghidra binaries or sources.
+   release. The toolkit ships no Ghidra binaries or source files. The diff quotes lines of Ghidra,
+   which is under the Apache License 2.0.
 2. A patch belongs to one release. The command checks the hash of each file it changes and applies
    each hunk only at the line it names. A new Ghidra release gets a new patch, or none once it has
    the fix.
 3. The copy is compiled with the release's own SLEIGH compiler and the JDK that Ghidra needs. The
    class goes in `Ghidra/patch`, which Ghidra provides for this.
-4. The command checks the copy on a synthetic program that the stock release gets wrong. A copy that
-   fails the check is deleted.
+4. The command checks the copy on a synthetic program that the stock release gets wrong. The program
+   has a read that depends on the languages and one that depends on the class, so a copy that has only
+   one of the two fails. A copy that fails the check is deleted.
 5. The printed label names the patch, and an inventory's snapshot identifier starts with it.
 
 ## Consequences

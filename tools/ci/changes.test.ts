@@ -25,6 +25,10 @@ test("a Ghidra script or helper class change compiles the scripts and runs the e
     "typescript",
   ]);
   assert.deepEqual(on([`${ghidra}ExportCallEdges.java`]), ["engine", "ghidraScripts", "typescript"]);
+  assert.deepEqual(
+    on(["packages/scientific-method-engine/src/scientific_method_engine/ghidra_patches/CheckRealModeCs.java"]),
+    ["engine", "ghidraScripts", "typescript"],
+  );
   assert.deepEqual(on([`${ghidra}scientificmethod/FirstArgumentLookBack.java`]), [
     "engine",
     "ghidraScripts",
