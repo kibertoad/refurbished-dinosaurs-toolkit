@@ -2235,16 +2235,19 @@ form, so that every restoration reading the same packed file gets the same bytes
 `unpacked.xxh3`. It runs in the reader without the engine, and it never runs the decompressor in
 the file: it reads the decompressor's header words and its relocation table, and decodes the
 compressed stream itself. For EXEPACK it also reads the message that ends the decompressor, to find
-where the relocation table starts, and for PKLITE it matches the stub's code against known byte
-sequences (see below). The config is `source`, its `xxh3`, `sourceKind: "mz"` and `output`, the
+where the relocation table starts, and for PKLITE, and for LZEXE 0.91 files without their
+signature, it matches the stub's code against known byte sequences (see below). The config is `source`, its `xxh3`, `sourceKind: "mz"` and `output`, the
 path to write, relative to the config file. An existing output that already holds the same bytes
 is left alone (`outputWritten: false`); one that holds other bytes is refused.
 
 The reader unpacks LZEXE 0.91 and 0.90, recognized by `LZ91` or `LZ09` at offset 0x1C, and EXEPACK,
 recognized by `RB` at the end of an EXEPACK header that starts at CS:0 and ends at CS:IP, 16, 18
 or 20 bytes long, and PKLITE 1.00 to 2.01, Professional builds included, recognized by CS:IP
-FFF0:0100 and the intro of one of those stubs at the entry point. A file with none of these is refused with an error that says so;
-that does not show it is not packed. The signature names the format, so builds of LZEXE that write
+FFF0:0100 and the intro of one of those stubs at the entry point. Some files packed with LZEXE 0.91
+had their signature overwritten afterwards. The reader recognizes those by the code of the 0.91
+stub: CS:IP at offset 0x0E of the stub, and the stub's sequences at 0x0E and 0xFC. It does not
+compare the rest of the stub, and it does not recognize a 0.90 file without its signature. A file
+with none of these is refused with an error that says so; that does not show it is not packed. The signature names the format, so builds of LZEXE that write
 the same format are not told apart, and neither are the versions of EXEPACK and LINK `/EXEPACK`.
 
 The report gives `packer` (`LZEXE 0.91`, `LZEXE 0.90`, `EXEPACK` or `PKLITE`), `unpacked` (`size`, `xxh3`,
