@@ -280,16 +280,25 @@ straight code reaches that segment with another CS, or a near one leaves it for 
 report sees no other sign of this, so check that a listed handler begins as one, for example by
 saving registers.
 
-An indirect jump inside a function, such as a switch, is a `jump` row instead. Its address cell is the
-jump, ` -> ` and the targets, separated by spaces:
+An indirect jump inside a function, such as a switch, is a `jump` row instead. Its address cell is
+the jump, ` -> ` and the targets, separated by single spaces:
 
 ```text
 jump	1000:0500 -> 1000:0510 1000:0522 1000:0540	jump table at 1000:0800, entries 00h to 05h
 ```
 
-The targets become part of the function that has the jump. Ghidra often finds a switch's targets by itself, and
-the report lists a jump only when it did not. Read the range of table entries from the comparisons
-before the jump, since the bytes after a table can look like more entries.
+Copy the jump's address from the report, since an address inside the instruction, such as the one
+after a `CS:` prefix, can decode as another jump. Ghidra often finds a switch's targets by itself,
+and the report lists a jump only when it did not. Read the range of table entries from the
+comparisons before the jump, since the bytes after a table can look like more entries.
+
+The targets become part of the function that has the jump, except a target that starts a function of
+its own, because the list has a `function` row for it or other code calls it. When a target lies
+before the function's start or past the start of the next function, Ghidra's analysis can also make
+it a function and leave the jump's other targets in none. The report on the new project then lists
+the jump again, `with targets in no function`. Add a `function` row for each target that lies
+outside like this. A jump listed `in no function` needs a `function` row for the start of the code
+that leads to it, or has a wrong address.
 
 Then import the program into a new project with the list, which has to be applied before the
 analysis runs:
@@ -299,10 +308,10 @@ analysis runs:
   -scriptPath (scientific-method-engine ghidra-scripts) -preScript ApplyCodeRoots.java $roots
 ```
 
-Its log must have the line `Applied N exits, N jumps and N functions.` When a row cannot be applied, the script
-fails with the reason, undoes the rows before it, and stops the headless run before the analysis.
-Import into another new project with the corrected list. The script also refuses a program that is
-already analysed, since functions made there keep the bytes read past an exit.
+Its log must have the line `Applied N exits, N jumps and N functions.` When a row cannot be applied,
+the script fails with the reason, undoes the rows before it, and stops the headless run before the
+analysis. Import into another new project with the corrected list. The script also refuses a program
+that is already analysed, since functions made there keep the bytes read past an exit.
 
 A raw COM file imported with Ghidra's binary loader (language `x86:LE:16:Real Mode`, base address
 `1000:0100`) has no entry point, so give its list the row `function`, `1000:0100`, `entry` from the

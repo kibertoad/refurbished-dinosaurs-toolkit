@@ -65,10 +65,8 @@ public class ReportDosCodeRoots extends GhidraScript {
                 } else if (service == 0x25) {
                     vectors.add(instruction);
                 }
-            } else if (interrupt < 0 && unresolved(instruction)) {
-                Function function = getFunctionContaining(at);
-                open.add("indirect " + at + ": " + instruction + " in "
-                    + (function == null ? "no function" : function.getEntryPoint()));
+            } else if (interrupt < 0 && isIndirect(instruction)) {
+                indirect(instruction, getFunctionContaining(at));
             }
         }
         // Read once every exit is known, since what follows an exit says nothing about CS.
@@ -232,18 +230,35 @@ public class ReportDosCodeRoots extends GhidraScript {
         return number == null ? -1 : (int) number.getUnsignedValue();
     }
 
-    private boolean unresolved(Instruction instruction) {
-        if (!instruction.getFlowType().isComputed()
-            || !(instruction.getFlowType().isCall() || instruction.getFlowType().isJump())
-            || instruction.getMnemonicString().startsWith("INT")) {
-            return false;
-        }
+    private static boolean isIndirect(Instruction instruction) {
+        return instruction.getFlowType().isComputed()
+            && (instruction.getFlowType().isCall() || instruction.getFlowType().isJump())
+            && !instruction.getMnemonicString().startsWith("INT");
+    }
+
+    /**
+     * Lists an indirect call or jump that has no known target, and a jump that is in no function or has a target in
+     * none. When a target lies before its function's start or past the next function, Ghidra can make it a function
+     * of its own and drop the other targets from the body of the function with the jump.
+     */
+    private void indirect(Instruction instruction, Function function) {
+        boolean resolved = false;
+        List<String> outside = new ArrayList<>();
         for (Reference reference : instruction.getReferencesFrom()) {
             if (reference.getReferenceType().isFlow()) {
-                return false;
+                resolved = true;
+                Address target = reference.getToAddress();
+                if (getInstructionAt(target) != null && getFunctionContaining(target) == null) {
+                    outside.add(target.toString());
+                }
             }
         }
-        return true;
+        if (resolved && (!instruction.getFlowType().isJump() || function != null && outside.isEmpty())) {
+            return;
+        }
+        open.add("indirect " + instruction.getAddress() + ": " + instruction + " in "
+            + (function == null ? "no function" : function.getEntryPoint())
+            + (outside.isEmpty() ? "" : ", with targets in no function: " + String.join(" ", outside)));
     }
 
     /**

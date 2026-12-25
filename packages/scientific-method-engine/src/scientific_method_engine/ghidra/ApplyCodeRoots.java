@@ -50,12 +50,12 @@ public class ApplyCodeRoots extends HeadlessScript {
                 throw new IllegalArgumentException(where + "a root has a kind, an address and a reason.");
             }
             if (cells[0].equals("jump")) {
-                String[] ends = cells[1].split(" -> ", -1);
-                if (ends.length != 2) {
-                    throw new IllegalArgumentException(where + "a jump is its address, ' -> ' and its targets separated by spaces.");
+                if (!cells[1].matches("[^ >]+ -> [^ >]+( [^ >]+)*")) {
+                    throw new IllegalArgumentException(where + "a jump is its address, ' -> ' and its targets separated by single spaces.");
                 }
+                String[] ends = cells[1].split(" -> ");
                 Set<Address> targets = new LinkedHashSet<>();
-                for (String target : ends[1].split(" ", -1)) {
+                for (String target : ends[1].split(" ")) {
                     if (!targets.add(address(where, target))) {
                         throw new IllegalArgumentException(where + "the target " + target + " is listed twice.");
                     }
