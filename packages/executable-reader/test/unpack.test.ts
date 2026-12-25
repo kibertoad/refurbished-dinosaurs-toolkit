@@ -371,8 +371,9 @@ test("a 0.91 file whose signature was overwritten is recognized by its stub", ()
   assert.equal(result.packer, "LZEXE 0.91");
   assert.deepEqual(result, unpack(signed));
 
-  // Either sequence changed, or another entry point, leaves the file unrecognized.
-  for (const at of [stub + 0x0e, stub + 0xfc + 3, 0x14]) {
+  // Any byte of either sequence changed, or another entry point, leaves the file unrecognized.
+  const compared = stub091.flatMap(([at, code]) => Array.from({ length: code.length / 2 }, (_, i) => stub + at + i));
+  for (const at of [...compared, 0x14]) {
     const other = Buffer.from(stripped);
     other[at] = other[at]! ^ 1;
     assert.throws(() => unpack(other), /No packer the reader unpacks/);

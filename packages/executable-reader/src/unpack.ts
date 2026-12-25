@@ -1,7 +1,8 @@
 // Unpacks packed DOS executables by decoding the packer's format. The decompressor in the file is
 // never run. Of its code, only its header words and its relocation table are read, and for EXEPACK
-// the error message that ends it, which marks where the relocation table starts. PKLITE keeps those
-// facts in its stub's code, which unpack-pklite.ts matches against known sequences.
+// the error message that ends it, which marks where the relocation table starts. An LZEXE 0.91 file
+// without its signature is recognized by two sequences of the stub's code. PKLITE keeps those facts
+// in its stub's code, which unpack-pklite.ts matches against known sequences.
 import { hex } from "./legacy-image.ts";
 import { type Decoded, type Image, reader } from "./unpack-image.ts";
 import { decodePklite, pkliteIntro, type PkliteParts } from "./unpack-pklite.ts";
@@ -66,7 +67,7 @@ export interface PackedParts {
 }
 /** The result of {@link unpack}: the unpacked file and the facts it was built from. */
 export interface UnpackResult {
-  /** The packer, and the format version where its signature names one: `LZEXE 0.91`, `LZEXE 0.90`, `EXEPACK` or `PKLITE`. */
+  /** The packer, and the format version where its signature or stub names one: `LZEXE 0.91`, `LZEXE 0.90`, `EXEPACK` or `PKLITE`. */
   packer: string;
   /** The {@link UNPACK_LAYOUT} the file was written by. */
   layout: number;
@@ -86,7 +87,8 @@ const LZEXE = {
 } as const;
 // Two sequences of the 0.91 stub, by their offset from CS:0: the entry point's code, which moves the
 // stub up in memory, and the code that points SI at the relocation table. Files whose signature was
-// overwritten after packing still hold them.
+// overwritten after packing still hold them. The second sequence holds the table's offset, 0x158, so
+// a 0.90 stub, whose table is at 0x19D, does not match. The rest of the stub is not compared.
 const LZEXE_091_STUB = [
   [0x0e, Buffer.from("060e1f8b0e0c008bf14e89f78cdb031e0a008ec3fdf3a453", "hex")],
   [0xfc, Buffer.from("0e1fbe58015b83c31089da31ff", "hex")],
@@ -94,11 +96,11 @@ const LZEXE_091_STUB = [
 
 /**
  * Unpacks an LZEXE 0.90 or 0.91 executable, recognized by `LZ09` or `LZ91` at offset 0x1C or by the
- * code of the 0.91 stub, or an EXEPACK executable, recognized by `RB` at the end of the EXEPACK header at its CS:0, or a PKLITE
- * executable whose stub matches the sequences of PKLITE 1.00 to 2.01, into an MZ file written by
- * layout rule {@link UNPACK_LAYOUT}. Every read is bounded: the compressed stream
- * must end inside the packed load module, a copy may not reach before the start of the output, the
- * output may not pass {@link MAX_UNPACKED_BYTES}, and every relocation must name a word inside the
+ * code of the 0.91 stub, or an EXEPACK executable, recognized by `RB` at the end of the EXEPACK
+ * header at its CS:0, or a PKLITE executable whose stub matches the sequences of PKLITE 1.00 to
+ * 2.01, into an MZ file written by layout rule {@link UNPACK_LAYOUT}. Every read is bounded: the
+ * compressed stream must end inside the packed load module, a copy may not reach before the start of
+ * the output, the output may not pass {@link MAX_UNPACKED_BYTES}, and every relocation must name a word inside the
  * unpacked load module that no other entry names. Each failure throws an error naming the file offset.
  * A file that carries none of these is refused; that does not show it is not packed.
  * @param input The whole packed file, at most {@link MAX_PACKED_BYTES}. Data after its MZ image is refused.
