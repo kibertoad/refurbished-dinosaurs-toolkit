@@ -16,11 +16,15 @@ branches of a function therefore give two different methods for it.
 1. A config can have a `recording` name. Each name has its own cases, generated code and reports, and
    `record` and `check` handle one recording at a time.
 2. `inventory` takes the config of each recording and combines their reports. The configs a
-   restoration keeps say which recordings count. Reports of other recordings are named and left out.
-3. A case that the harness could not run, or that disagrees, counts from every recording. A function is `verified`
-   only when the code of one recording was checked on every branch outcome, since branches that two
-   recordings reached were checked in two different methods.
+   restoration keeps say which recordings count. Other recordings of the program are named and left out.
+3. A case that the harness could not run, or that disagrees, counts from every recording. A function is
+   `verified` only when the code of one recording was checked on every branch outcome, since branches
+   that two recordings reached were checked in two different methods. The outcomes are those that any
+   recording lists, because a program that changes its own code can have other branches in another
+   recording. An indirect jump or a decode problem in any recording rules `verified` out too.
 4. All combined recordings must come from the same generator, checker and harness.
+5. `record` deletes the reports with the cases and the code they are about. A recording made again and
+   not checked since then stops `inventory`, which would otherwise combine states of deleted code.
 
 ## Consequences
 

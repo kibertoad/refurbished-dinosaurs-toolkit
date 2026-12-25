@@ -37,6 +37,7 @@ internal static class InventoryUpdate {
         string provenancePath = paths.ProvenancePath(config);
         // Read before the inventory is written, so a missing file leaves the states as they were.
         string[] provenance = File.ReadAllLines(provenancePath);
+        List<string> left = LeftOut(configs, paths);
         Dictionary<string, int> counts = [];
         List<CombinedFunction> functions = [];
         foreach (InventoryRow row in inventory.Rows) {
@@ -59,10 +60,9 @@ internal static class InventoryUpdate {
         output.WriteLine(string.Join(", ", counts.OrderBy(pair => pair.Key).Select(pair => $"{pair.Key} {pair.Value}")));
         CombinedFunction[] withCases = [.. functions.Where(function => function.Cases > 0)];
         output.WriteLine(string.Create(CultureInfo.InvariantCulture,
-            $"recordings {string.Join(", ", recordings.Select(recording => recording.Name))}: functions with cases {withCases.Length}, all cases agree {withCases.Count(function => function.Agreeing == function.Cases)}, some case disagrees {withCases.Count(function => function.Disagreeing > 0)}, original failed {withCases.Count(function => function.OriginalFailures > 0)}, every branch outcome reached by some recording {withCases.Count(function => function.Unreached.Count == 0)}"));
-        string[] left = LeftOut(configs, paths);
-        if (left.Length > 0) {
-            output.WriteLine($"not combined, because no --config names them: the reports in {string.Join(", ", left)}");
+            $"recordings {string.Join(", ", recordings.Select(recording => recording.Name))}: functions with cases {withCases.Length}, all cases agree {withCases.Count(function => function.Agreeing == function.Cases)}, some case disagrees {withCases.Count(function => function.Disagreeing > 0)}, original failed {withCases.Count(function => function.OriginalFailures > 0)}, every branch outcome reached by some recording {withCases.Count(function => function.FullyCovered)}"));
+        if (left.Count > 0) {
+            output.WriteLine($"not combined, because no --config names them: {string.Join(", ", left)}");
         }
         if (ComparisonGaps.Length > 0) {
             output.WriteLine("no function is written as verified while the comparison leaves out: " + string.Join("; ", ComparisonGaps));
@@ -85,19 +85,58 @@ internal static class InventoryUpdate {
         }
     }
 
-    /// <summary>The report folders of recordings of the same program that no config named.</summary>
-    private static string[] LeftOut(IReadOnlyList<LiftConfig> configs, LiftPaths paths) {
-        string key = configs[0].ProgramKey;
-        HashSet<string> named = [.. configs.Select(config => config.FileKey)];
-        return [.. Directory.GetDirectories(Path.GetDirectoryName(paths.Reports(configs[0]))!)
-            .Where(folder => Path.GetFileName(folder) is { } name && !named.Contains(name)
-                && (name == key || name.StartsWith(key + "@", StringComparison.Ordinal))
-                && File.Exists(Path.Join(folder, "summary.json")))
-            .Order(StringComparer.Ordinal)];
+    /// <summary>
+    /// The recordings of the same program that no config named: those with a full check, and those recorded
+    /// and not checked since. A recording of another build that shares the inventory file is not one.
+    /// </summary>
+    private static List<string> LeftOut(IReadOnlyList<LiftConfig> configs, LiftPaths paths) {
+        LiftConfig config = configs[0];
+        string key = config.ProgramKey;
+        HashSet<string> named = [.. configs.Select(each => each.FileKey)];
+        string reports = Path.GetDirectoryName(paths.Reports(config))!;
+        string generated = Path.GetDirectoryName(paths.Generated(config))!;
+        List<string> result = [];
+        foreach (string name in new[] { reports, generated }.Where(Directory.Exists).SelectMany(Directory.GetDirectories)
+            .Select(folder => Path.GetFileName(folder)!).Distinct().Order(StringComparer.Ordinal)) {
+            if (named.Contains(name) || (name != key && !name.StartsWith(key + "@", StringComparison.Ordinal))) {
+                continue;
+            }
+            string summary = Path.Join(reports, name, "summary.json");
+            string provenance = Path.Join(generated, name, Revisions.GeneratedProvenanceFile);
+            string label = name == key ? LiftConfig.UnnamedLabel : name[(key.Length + 1)..];
+            if (File.Exists(summary)) {
+                if (IsOfProgram(summary, config)) {
+                    result.Add(label);
+                }
+            } else if (File.Exists(provenance) && IsOfProgram(provenance, config)) {
+                result.Add(label + " (not checked since its record)");
+            }
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// Whether a summary or a generated folder's provenance names the config's program. A file that does
+    /// not say counts, so that its recording is named and not passed over.
+    /// </summary>
+    private static bool IsOfProgram(string path, LiftConfig config) {
+        try {
+            using JsonDocument document = JsonDocument.Parse(File.ReadAllText(path));
+            bool Matches(string name, string expected) =>
+                !document.RootElement.TryGetProperty(name, out JsonElement value) || value.ValueEquals(expected);
+            return Matches("build", config.Build) && Matches("sha256", config.Sha256);
+        } catch (Exception exception) when (exception is JsonException or InvalidOperationException) {
+            return true;
+        }
     }
 
     private static Recording ReadRecording(LiftConfig config, LiftPaths paths) {
-        (string, string, string) revisions = ReadRevisions(Path.Join(paths.Reports(config), "summary.json"), config);
+        string summaryPath = Path.Join(paths.Reports(config), "summary.json");
+        if (!File.Exists(summaryPath)) {
+            throw new InvalidDataException(
+                $"{summaryPath} is missing, so the recording {config.RecordingLabel} has no full check since its last record: run check with its config, without --function");
+        }
+        (string, string, string) revisions = ReadRevisions(summaryPath, config);
         string reportPath = Path.Join(paths.Reports(config), "functions.tsv");
         string[] lines = File.ReadAllLines(reportPath);
         if (lines.Length == 0 || !lines[0].EndsWith("\t" + ReachedColumn, StringComparison.Ordinal)) {
@@ -130,7 +169,9 @@ internal static class InventoryUpdate {
     /// The state of a function from its rows in the reports of all recordings. Each recording has its own
     /// generated code, with only the paths that recording took. So branches that two recordings reached do
     /// not add up: a function is verified only when the code of one recording was checked on every branch
-    /// outcome, and no recording has a case that disagrees.
+    /// outcome that any recording lists, and no recording has a case that disagrees. A program can change its
+    /// own code, so another recording can list a branch, an indirect jump or a decode problem that the
+    /// checked one does not, and then the checked code is not all of the function.
     /// </summary>
     internal static (string State, string Reason) Decide(IReadOnlyList<string[]> reports) => Decide(reports, ComparisonGaps.Length > 0);
 
@@ -144,15 +185,19 @@ internal static class InventoryUpdate {
             return ("stuck", "the harness could not run the original's code of a recorded case as the run did: it did not return, or it read ports more often than the recorded call, as when the call waits for a hardware interrupt, whose delivery the check holds");
         }
         bool allAgree = generated.All(report => Number(report[3]) == Number(report[2]));
-        if (allAgree && generated.Any(IsWhole) && !hasGaps) {
+        bool allDecoded = generated.All(report => report[9].Length == 0 && report[10].Length == 0);
+        HashSet<string> outcomes = [.. generated.SelectMany(report => Outcomes(report[8]).Concat(Outcomes(report[16])))];
+        if (allAgree && allDecoded && generated.Any(report => ReachedAll(report, outcomes)) && !hasGaps) {
             return ("verified", "");
         }
         return ("lifted", "");
     }
 
-    /// <summary>Whether the cases of one recording reached every branch outcome of a body that decoded in full.</summary>
-    private static bool IsWhole(string[] report) =>
-        Number(report[2]) > 0 && Number(report[7]) == Number(report[6]) && report[9].Length == 0 && report[10].Length == 0;
+    /// <summary>Whether the cases of one recording reached its own branch outcomes and all of <paramref name="outcomes"/>.</summary>
+    private static bool ReachedAll(string[] report, HashSet<string> outcomes) =>
+        Number(report[2]) > 0 && Number(report[7]) == Number(report[6]) && outcomes.IsSubsetOf(Outcomes(report[16]));
+
+    private static string[] Outcomes(string column) => column.Split(' ', StringSplitOptions.RemoveEmptyEntries);
 
     private static int Number(string text) => int.Parse(text, CultureInfo.InvariantCulture);
 
@@ -186,12 +231,21 @@ internal sealed class CombinedFunction {
     /// <summary>The branch outcomes that no recording reached.</summary>
     public required IReadOnlyList<string> Unreached { get; init; }
 
+    /// <summary>The indirect jumps in the body, whose targets are not in the branch outcomes.</summary>
+    public required IReadOnlyList<string> IndirectJumps { get; init; }
+
+    /// <summary>Where the body did not decode to its end, so that branches can be missing, by recording.</summary>
+    public required IReadOnlyList<string> DecodeProblems { get; init; }
+
+    /// <summary>Whether the listed branch outcomes are all there are, and some recording reached each.</summary>
+    public bool FullyCovered => Unreached.Count == 0 && IndirectJumps.Count == 0 && DecodeProblems.Count == 0;
+
     public static CombinedFunction Of(string start, IReadOnlyList<(string Name, string[] Report)> reports) {
         int Sum(int column) => reports.Sum(pair => int.Parse(pair.Report[column], CultureInfo.InvariantCulture));
-        IEnumerable<string> Outcomes(int column) =>
+        IEnumerable<string> Addresses(int column) =>
             reports.SelectMany(pair => pair.Report[column].Split(' ', StringSplitOptions.RemoveEmptyEntries));
         // A program can change its own code, so one recording can have a branch that another does not.
-        HashSet<string> reached = [.. Outcomes(16)];
+        HashSet<string> reached = [.. Addresses(16)];
         return new CombinedFunction {
             Start = start,
             Recordings = string.Join(' ', reports.Where(pair => pair.Report[2] != "0").Select(pair => $"{pair.Name}:{pair.Report[2]}")),
@@ -200,13 +254,15 @@ internal sealed class CombinedFunction {
             Disagreeing = Sum(4),
             OriginalFailures = Sum(5),
             Reached = reached.Count,
-            Unreached = [.. Outcomes(8).Distinct().Where(outcome => !reached.Contains(outcome)).Order(StringComparer.Ordinal)],
+            Unreached = [.. Addresses(8).Distinct().Where(outcome => !reached.Contains(outcome)).Order(StringComparer.Ordinal)],
+            IndirectJumps = [.. Addresses(9).Distinct().Order(StringComparer.Ordinal)],
+            DecodeProblems = [.. reports.Where(pair => pair.Report[10].Length > 0).Select(pair => $"{pair.Name}: {pair.Report[10]}")],
         };
     }
 
     public static void Write(string path, IEnumerable<CombinedFunction> functions) {
         IEnumerable<string> lines = functions.Select(function => string.Create(CultureInfo.InvariantCulture,
-            $"{function.Start}\t{function.Recordings}\t{function.Cases}\t{function.Agreeing}\t{function.Disagreeing}\t{function.OriginalFailures}\t{function.Reached + function.Unreached.Count}\t{function.Reached}\t{string.Join(' ', function.Unreached)}"));
-        File.WriteAllText(path, string.Join("\n", lines.Prepend("start\trecordings\tcases\tagree\tdisagree\toriginal failures\tbranch outcomes\treached\tunreached")) + "\n");
+            $"{function.Start}\t{function.Recordings}\t{function.Cases}\t{function.Agreeing}\t{function.Disagreeing}\t{function.OriginalFailures}\t{function.Reached + function.Unreached.Count}\t{function.Reached}\t{string.Join(' ', function.Unreached)}\t{string.Join(' ', function.IndirectJumps)}\t{string.Join("; ", function.DecodeProblems)}"));
+        File.WriteAllText(path, string.Join("\n", lines.Prepend("start\trecordings\tcases\tagree\tdisagree\toriginal failures\tbranch outcomes\treached\tunreached\tindirect jumps\tdecode problem")) + "\n");
     }
 }
