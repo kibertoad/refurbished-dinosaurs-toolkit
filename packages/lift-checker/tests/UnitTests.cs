@@ -26,6 +26,8 @@ public sealed class ProgramTests {
     [InlineData("check", "stray")]
     [InlineData("check", "--functoin", "1000:0014")]
     [InlineData("inventory", "--work", "run")]
+    [InlineData("record", "--config", "a.json", "--config", "b.json")]
+    [InlineData("check", "--config", "a.json", "--config", "b.json")]
     public void AnUnknownCommandOrAMalformedOptionIsAUsageError(params string[] args) {
         (int exit, _, string error) = Run(args);
         Assert.Equal(2, exit);
@@ -196,19 +198,19 @@ public sealed class ComparisonTests {
 
 public sealed class InventoryUpdateTests {
     // start, method, cases, agree, disagree, original failures, branch outcomes, reached, unreached,
-    // indirect jumps, decode problem
+    // indirect jumps, decode problem, then five columns the states do not depend on, and the reached outcomes
     private static string[] Report(string method = "f_1000_0010_10010", int cases = 2, int agree = 2, int failures = 0,
-        int outcomes = 2, int reached = 2, string indirect = "", string decode = "") =>
-        ["1000:0010", method, $"{cases}", $"{agree}", $"{cases - agree}", $"{failures}", $"{outcomes}", $"{reached}", "", indirect, decode];
+        int outcomes = 2, int reached = 2, string indirect = "", string decode = "", string unreachedOutcomes = "", string reachedOutcomes = "") =>
+        ["1000:0010", method, $"{cases}", $"{agree}", $"{cases - agree}", $"{failures}", $"{outcomes}", $"{reached}", unreachedOutcomes, indirect, decode, "", "", "0", "", "0", reachedOutcomes];
 
     [Fact]
     public void AFunctionWithoutAGeneratedMethodIsNone() {
-        Assert.Equal("none", InventoryUpdate.Decide(Report(method: "")).State);
+        Assert.Equal("none", InventoryUpdate.Decide([Report(method: ""), Report(method: "")]).State);
     }
 
     [Fact]
     public void AFunctionWhoseOriginalCopyFailedIsStuck() {
-        Assert.Equal("stuck", InventoryUpdate.Decide(Report(agree: 1, failures: 1)).State);
+        Assert.Equal("stuck", InventoryUpdate.Decide([Report(), Report(agree: 1, failures: 1)]).State);
     }
 
     [Theory]
@@ -220,6 +222,32 @@ public sealed class InventoryUpdateTests {
     [InlineData(0, 0, 0, "", "")]
     public void AGeneratedFunctionIsLiftedWhileTheComparisonHasGaps(int cases, int agree, int reached, string indirect, string decode) {
         Assert.NotEmpty(InventoryUpdate.ComparisonGaps);
-        Assert.Equal("lifted", InventoryUpdate.Decide(Report(cases: cases, agree: agree, reached: reached, indirect: indirect, decode: decode)).State);
+        Assert.Equal("lifted", InventoryUpdate.Decide([Report(cases: cases, agree: agree, reached: reached, indirect: indirect, decode: decode)]).State);
+    }
+
+    [Fact]
+    public void AFunctionIsVerifiedOnlyByOneRecordingThatReachedEveryBranchWhenNoneDisagrees() {
+        static string State(params string[][] reports) => InventoryUpdate.Decide(reports, hasGaps: false).State;
+        Assert.Equal("verified", State(Report()));
+        Assert.Equal("verified", State(Report(reached: 1), Report()));
+        // A recording that never ran the function says nothing about it.
+        Assert.Equal("verified", State(Report(method: "", cases: 0, agree: 0, outcomes: 0, reached: 0), Report()));
+        // Each recording's generated code was checked on one of the two outcomes, and neither on both.
+        Assert.Equal("lifted", State(
+            Report(reached: 1, reachedOutcomes: "1000:0012:taken", unreachedOutcomes: "1000:0012:not-taken"),
+            Report(reached: 1, reachedOutcomes: "1000:0012:not-taken", unreachedOutcomes: "1000:0012:taken")));
+        Assert.Equal("lifted", State(Report(), Report(agree: 1)));
+    }
+
+    [Fact]
+    public void RecordingsAddUpTheirCasesAndTheBranchesTheyReached() {
+        CombinedFunction function = CombinedFunction.Of("1000:0010", [
+            ("walk", Report(cases: 3, agree: 3, reached: 1, reachedOutcomes: "1000:0012:taken", unreachedOutcomes: "1000:0012:not-taken")),
+            ("talk", Report(cases: 2, agree: 1, outcomes: 4, reached: 1, reachedOutcomes: "1000:0012:not-taken", unreachedOutcomes: "1000:0012:taken 1000:0018:taken 1000:0018:not-taken")),
+            ("idle", Report(method: "", cases: 0, agree: 0, outcomes: 0, reached: 0))]);
+        Assert.Equal("walk:3 talk:2", function.Recordings);
+        Assert.Equal((5, 4, 1), (function.Cases, function.Agreeing, function.Disagreeing));
+        Assert.Equal(2, function.Reached);
+        Assert.Equal(["1000:0018:not-taken", "1000:0018:taken"], function.Unreached);
     }
 }

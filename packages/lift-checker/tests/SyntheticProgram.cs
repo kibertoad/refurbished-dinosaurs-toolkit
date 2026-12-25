@@ -271,9 +271,12 @@ internal sealed class SyntheticProgram : IDisposable {
     public string Reports => Path.Join(GameDir, "lift", "reports", "PROG.EXE");
     public byte[] Executable { get; }
 
-    public void WriteConfig(string sha256, string build = "BLD-TEST-1.0", object[]? input = null, string[]? spice86Arguments = null) {
+    public void WriteConfig(string sha256, string build = "BLD-TEST-1.0", object[]? input = null, string[]? spice86Arguments = null,
+        string? recording = null, int casesPerFunction = 8, string? path = null) {
         var config = new {
             build,
+            recording,
+            casesPerFunction,
             input = input ?? [],
             spice86Arguments = spice86Arguments ?? [],
             inventoryFile = "PROG.EXE",
@@ -286,7 +289,7 @@ internal sealed class SyntheticProgram : IDisposable {
             cycleLimitPerCase = 100_000,
             cycleLimitPerCaseBasis = "a synthetic program whose function takes ten instructions",
         };
-        File.WriteAllText(ConfigPath, JsonSerializer.Serialize(config));
+        File.WriteAllText(path ?? ConfigPath, JsonSerializer.Serialize(config));
     }
 
     /// <summary>Runs the command line with the program's folders, and returns the exit code and what it printed.</summary>

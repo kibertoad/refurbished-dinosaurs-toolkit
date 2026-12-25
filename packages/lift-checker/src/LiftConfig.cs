@@ -2,17 +2,25 @@ namespace RefurbishedDinosaurs.LiftChecker;
 
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 
 using Spice86.Core.Emulator.Devices.Input.Keyboard;
 using Spice86.Shared.Emulator.Mouse;
 
 /// <summary>One executable the lift covers, read from a JSON file the restoration keeps.</summary>
-internal sealed class LiftConfig {
+internal sealed partial class LiftConfig {
     /// <summary>The build ID, such as BLD-CD-DE-1.0.</summary>
     public required string Build { get; init; }
 
     /// <summary>The inventory's path under coverage/&lt;build&gt;/ without .tsv, such as @CD/MAIN.EXE.</summary>
     public required string InventoryFile { get; init; }
+
+    /// <summary>
+    /// The name of this recording, for a program with several configs: each name has its own cases,
+    /// generated code and reports, and <c>inventory</c> combines the configs it is given. Null for a
+    /// program with one config.
+    /// </summary>
+    public string? Recording { get; init; }
 
     /// <summary>The SHA-256 of <see cref="ProgramUnderCheck"/>, in lower-case hex; the run refuses any other file.</summary>
     public required string Sha256 { get; init; }
@@ -70,6 +78,9 @@ internal sealed class LiftConfig {
         string text = File.ReadAllText(path);
         LiftConfig config = JsonSerializer.Deserialize<LiftConfig>(text, Json.Options)
             ?? throw new InvalidDataException($"{path} is empty");
+        if (config.Recording is { } recording && !RecordingName().IsMatch(recording)) {
+            throw new InvalidDataException($"{path}: recording is '{recording}', and can have only lower-case letters, digits and hyphens, with a letter or digit first");
+        }
         foreach (InputStep step in config.Input) {
             if (step.Problem is { } problem) {
                 throw new InvalidDataException($"{path}: the input step at cycle {step.Cycle} {problem}");
@@ -94,8 +105,20 @@ internal sealed class LiftConfig {
 
     public ushort InventorySegment => Convert.ToUInt16(InventoryLoadSegment, 16);
 
-    /// <summary>The file name the cases, reports and generated code of this file go under.</summary>
-    public string FileKey => InventoryFile.Replace('/', '_').Replace('@', '_');
+    /// <summary>The file name of the program's inventory file, for all its recordings.</summary>
+    public string ProgramKey => InventoryFile.Replace('/', '_').Replace('@', '_');
+
+    /// <summary>
+    /// The folder name the cases, reports and generated code of this recording go under. The program's
+    /// own part has no '@', so a recording's name cannot be taken for a part of it.
+    /// </summary>
+    public string FileKey => Recording is null ? ProgramKey : $"{ProgramKey}@{Recording}";
+
+    /// <summary>How messages and reports name this recording.</summary>
+    public string RecordingLabel => Recording ?? "(unnamed)";
+
+    [GeneratedRegex(@"\A[a-z0-9][a-z0-9-]*\z")]
+    private static partial Regex RecordingName();
 }
 
 internal sealed class DriveLayout {

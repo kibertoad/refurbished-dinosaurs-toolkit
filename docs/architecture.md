@@ -192,7 +192,8 @@ The lift checker for real-mode DOS programs that Spice86 runs and lifts, as a .N
   hardware interrupts held, device state restored and port reads replayed, and compares the two
   copies' events, memory and registers.
 - `inventory` writes the lift states and the generator, checker and harness revisions into the
-  inventory and its provenance file.
+  inventory and its provenance file, from one or several recordings of the program
+  ([ADR 0058](decisions/0058-separate-lift-recordings.md)).
 - Builds Spice86 from source at the commit `Spice86.props` pins and carries its assemblies, since
   no nuget.org release of Spice86 has the features the checker uses
   ([ADR 0056](decisions/0056-lift-checker-bundles-pinned-spice86.md)).

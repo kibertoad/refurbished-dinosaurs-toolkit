@@ -40,7 +40,7 @@ records the decision.
 ```sh
 dinorefurb-lift record --config <file> --game-dir <dir> --installed <dir> --work <new run folder> [--cd <image>] [--frames <dir>] [--repository <dir>]
 dinorefurb-lift check --config <file> --game-dir <dir> --installed <dir> --work <same run folder> [--cd <image>] [--function SSSS:OOOO] [--repository <dir>]
-dinorefurb-lift inventory --config <file> --game-dir <dir> [--repository <dir>]
+dinorefurb-lift inventory --config <file> [--config <file> ...] --game-dir <dir> [--repository <dir>]
 dinorefurb-lift version
 ```
 
@@ -113,6 +113,11 @@ with the instruction the checked program was entered at. Two builds whose config
 `inventoryFile` share these folders, so `check` and `inventory` refuse files that another build's
 record or check left there. `record` deletes the last record's cases and generated code before the
 run, and fails when Spice86 generated no code from it.
+
+A program with several recordings, such as one route that talks to people and one that fights, has a
+config for each, with its own `recording` name. Then `<file>` in the folders above and below is
+`<file>@<recording>`, so the recordings keep their cases, generated code and reports side by side.
+Two recordings can run at the same time when each has its own `--work`.
 
 `--frames` saves a BMP of the screen at each input step that names a frame, and at the end.
 
@@ -205,11 +210,12 @@ The reports go to `GAME_DIR/lift/reports/<file>/`:
 
 - `functions.tsv`, per function: cases, agreeing, disagreeing, cases whose original copy failed,
   branch outcomes reached and the unreached ones, indirect jumps, the first difference, cases with
-  notes and the first note, and the most cycles a copy of an agreeing case took;
+  notes and the first note, the most cycles a copy of an agreeing case took, and the list of the branch
+  outcomes reached;
 - `cases.tsv`, per case: result, event and cycle counts of both copies, the first difference, the
   notes, whether the original copy returned the registers the recording saw, and the interrupts the
   hold kept from the original's copy;
-- `summary.json`: the counts, the `build` and `sha256` of the program, and the `generator` (from
+- `summary.json`: the counts, the `build`, `recording` and `sha256` of the program, and the `generator` (from
   `lift-provenance.json`), `checker` and `harness` revisions.
 
 `--function` checks one function, whose start must be in the inventory, writes
@@ -227,15 +233,30 @@ the comparison has no gap (below). A function with no generated method is `none`
 command, which then writes nothing. The inventory must have the seven columns
 `start size name out_of_scope ranges lift lift_reason`.
 
+With a `--config` for each recording of the program, `inventory` combines their last full checks. The
+configs must name the same build, inventory file and SHA-256, and all recordings must come from the
+same version of the checker. A function is `none` when no recording has a method for it, and `stuck`
+when the harness could not run a case of any recording. The generated code of a recording has only the
+paths that the recording took. So `verified` needs one recording whose code was checked on every branch
+outcome, and no recording with a case that disagrees. Branches that two recordings reached do not add
+up to it ([ADR 0058](https://github.com/kibertoad/refurbished-dinosaurs-toolkit/blob/main/docs/decisions/0058-separate-lift-recordings.md)).
+
+The provenance file gets a `lift_recordings` line with the names, when a config has one. The report
+`GAME_DIR/lift/reports/<file>.combined.tsv` has, per function that is not `excluded`, the recordings with
+cases and their number, the sums of the cases, and the branch outcomes that some recording and no
+recording reached. `inventory` replaces all the states, so give it the config of every recording. It
+names the reports of other recordings that it finds in `GAME_DIR` and left out.
+
 ## The config
 
-One JSON file per executable, kept in the restoration. The checker refuses to start a program
+One JSON file per executable, or per recording of it, kept in the restoration. The checker refuses to start a program
 whose SHA-256 is not the config's.
 
 | Field | Meaning |
 |---|---|
 | `build` | The build ID, such as `BLD-CD-EN-1.0`. |
 | `inventoryFile` | The inventory's path under `coverage/<build>/` without `.tsv`, such as `@CD/GAME.EXE`. |
+| `recording` | The name of this recording, for a program with several: lower-case letters, digits and hyphens. |
 | `sha256` | The SHA-256 of the program the inventory covers, in lower-case hex: `checkedProgram`, or `startProgram` without one. |
 | `inventoryLoadSegment` | The segment, in hex, that the inventory's MZ notation loads the image at (Ghidra's default is `1000`). |
 | `driveC.foldersFrom` | A folder of `GAME_DIR` whose subfolders are copied to C:. |

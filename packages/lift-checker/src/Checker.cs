@@ -24,6 +24,7 @@ internal sealed class FunctionReport {
 
     public int BranchOutcomes { get; set; }
     public int ReachedOutcomes { get; set; }
+    public List<string> Reached { get; } = [];
     public List<string> Unreached { get; } = [];
     public List<string> IndirectJumps { get; } = [];
     public string? DecodeProblem { get; set; }
@@ -284,11 +285,13 @@ internal sealed class Checker {
         report.DecodeProblem = branches.DecodeProblem;
         (ushort inventorySegment, _) = map.ToInventory(runSegment, 0);
         foreach ((ushort offset, bool taken) in branches.Outcomes) {
+            string outcome = $"{inventorySegment:X4}:{offset:X4}:{(taken ? "taken" : "not-taken")}";
             report.BranchOutcomes++;
             if (reached.Contains((offset, taken))) {
                 report.ReachedOutcomes++;
+                report.Reached.Add(outcome);
             } else {
-                report.Unreached.Add($"{inventorySegment:X4}:{offset:X4}:{(taken ? "taken" : "not-taken")}");
+                report.Unreached.Add(outcome);
             }
         }
         foreach (ushort offset in branches.IndirectJumps) {
@@ -300,12 +303,12 @@ internal sealed class Checker {
         string directory = _paths.Reports(_config);
         Directory.CreateDirectory(directory);
         string suffix = partial ? ".partial" : "";
-        StringBuilder lines = new("start\tmethod\tcases\tagree\tdisagree\toriginal failures\tbranch outcomes\treached\tunreached\tindirect jumps\tdecode problem\tfirst difference\toriginal failure\tcases with notes\tfirst note\tlongest agreeing copy\n");
+        StringBuilder lines = new("start\tmethod\tcases\tagree\tdisagree\toriginal failures\tbranch outcomes\treached\tunreached\tindirect jumps\tdecode problem\tfirst difference\toriginal failure\tcases with notes\tfirst note\tlongest agreeing copy\treached outcomes\n");
         foreach (FunctionReport report in reports) {
             lines.Append(CultureInfo.InvariantCulture,
                 $"{report.Start}\t{report.Method}\t{report.Cases}\t{report.Agreeing}\t{report.Disagreeing}\t{report.OriginalFailures}\t" +
                 $"{report.BranchOutcomes}\t{report.ReachedOutcomes}\t{string.Join(' ', report.Unreached)}\t{string.Join(' ', report.IndirectJumps)}\t" +
-                $"{report.DecodeProblem}\t{report.FirstDifference}\t{report.OriginalFailure}\t{report.CasesWithNotes}\t{report.FirstNote}\t{report.LongestAgreeingCopy}\n");
+                $"{report.DecodeProblem}\t{report.FirstDifference}\t{report.OriginalFailure}\t{report.CasesWithNotes}\t{report.FirstNote}\t{report.LongestAgreeingCopy}\t{string.Join(' ', report.Reached)}\n");
         }
         File.WriteAllText(Path.Join(directory, $"functions{suffix}.tsv"), lines.ToString());
         File.WriteAllText(Path.Join(directory, $"cases{suffix}.tsv"), caseLines);
@@ -315,6 +318,7 @@ internal sealed class Checker {
             checker = Revisions.Checker,
             harness = Revisions.Spice86,
             build = _config.Build,
+            recording = _config.Recording,
             sha256 = _config.Sha256,
             functions = reports.Count,
             generated = reports.Count(report => report.Method.Length > 0),
