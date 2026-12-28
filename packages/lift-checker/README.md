@@ -27,7 +27,7 @@ the same checker.
 
 The checker runs Spice86 in-process and needs Spice86 features that no nuget.org release of
 Spice86 has yet: an event for each DOS or BIOS service call, the generator's `AsmExact` level
-(`--GeneratedCode`), state capture and restore for the PIC and the PIT, and a hold on
+(`--GeneratedCode`), state capture and restore for the PIC, PIT and EMS driver, and a hold on
 hardware interrupt delivery. The package is built against Spice86 from source at the commit that
 `Spice86.props` pins and carries Spice86's assemblies, with Spice86's licence and notice in
 `licenses/Spice86/`. `dinorefurb-lift version` prints that commit. The record, the generated code
@@ -290,12 +290,11 @@ While any of these gaps stands, `inventory` writes no function as `verified`, wh
 show, and prints the list:
 
 - memory writes are compared by byte, so the width of a write is not compared;
-- device state that Spice86 keeps in C# objects other than the PIC, the PIT and the EMS driver (VGA,
-  DMA, Sound Blaster, mouse driver, XMS driver, CD drive, DOS beyond its open files) is not put back to
-  the recorded call's state, though Spice86 can capture all of it but the CD drive. A copy
-  starts with what the copies before it left, so a function that allocates XMS memory or asks the
-  CD drive for its status can be reported as disagreeing when its lifted code is
-  right;
+- a case restores the recorded PIC, PIT and EMS state and the DOS open files. The bundled Spice86
+  can also capture and restore MSCDEX and CD-ROM drive state, which the checker leaves out of its
+  case snapshots along with VGA, DMA, Sound Blaster, the mouse and XMS drivers, and other DOS state.
+  A function that allocates XMS memory or reads CD drive status can disagree with correct lifted
+  code if the previous copy changed that state;
 - file contents on C: are not put back to the recorded call's state: the check starts from a new
   copy of the run's C: folder, and a file one copy writes stays written for the copies after it.
 
@@ -328,9 +327,11 @@ dotnet test --project packages/lift-checker/tests/RefurbishedDinosaurs.LiftCheck
 
 Keep the checkout outside this repository, so that Spice86's projects do not pick up the toolkit's
 build settings. The tests record and check a synthetic program, assembled in
-`tests/SyntheticProgram.cs`, in the pinned Spice86. To move to another Spice86, change `Spice86Commit` in `Spice86.props`, check out
-that commit, run the tests, and release the change: the record, the generated code and the check
-all depend on it.
+`tests/SyntheticProgram.cs`, in the pinned Spice86. To update to a new
+[Spice86 Development Build](https://github.com/OpenRakis/Spice86/releases/tag/latest), resolve its
+`latest` tag to a full commit SHA and set `Spice86Commit` in `Spice86.props`. Check out that commit,
+run the tests, and release the checker. The pin keeps builds reproducible when Spice86 moves
+the tag to the next development release.
 
 ## Output to keep
 
