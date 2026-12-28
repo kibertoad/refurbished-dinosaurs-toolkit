@@ -176,6 +176,10 @@ internal sealed class Recorder {
         uint stack = state.StackPhysicalAddress;
         ushort returnIp = _session.Machine.Memory.UInt16[stack];
         ushort returnCs = _session.Machine.Memory.UInt16[stack + 2];
+        MachineDevices devices = MachineDevices.Pic | MachineDevices.Pit | MachineDevices.Ems;
+        if (_config.CdDrive is not null) {
+            devices |= MachineDevices.CdRom;
+        }
         OpenCase open = new() {
             Function = row.Start,
             Entry = entry,
@@ -184,7 +188,7 @@ internal sealed class Recorder {
             StackPhysical = stack,
             Depth = Depth,
             Files = DosFiles.Read(_session.Machine.Dos.FileManager),
-            Devices = _session.Machine.CaptureDeviceState(MachineDevices.Pic | MachineDevices.Pit | MachineDevices.Ems),
+            Devices = _session.Machine.CaptureDeviceState(devices),
             Near = ((ushort)state.CS, returnIp),
             Far = (returnCs, returnIp),
         };

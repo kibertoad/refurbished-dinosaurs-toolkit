@@ -89,6 +89,9 @@ internal sealed class CopyResult {
     public Registers? Exit { get; set; }
     public string? Failure { get; set; }
 
+    /// <summary>The first problem reopening the recorded DOS files, if any.</summary>
+    public string? FileRestoreProblem { get; set; }
+
     /// <summary>Port reads the replay had no recorded value for. A copy stuck in a polling loop makes millions, so only the count and the first are kept.</summary>
     public long UnrecordedReadCount { get; set; }
 
@@ -110,7 +113,7 @@ internal sealed class CopyResult {
 /// memory writes (by byte), port reads and writes, the interrupts and DOS or BIOS services the
 /// function's own code calls, and the calls it makes with the registers at each callee's entry.
 /// Hardware interrupt delivery is held for the length of each copy, and the interrupt controllers,
-/// the timer and the EMS driver start each copy in the state the recorded call found them in.
+/// the timer, the EMS driver and the CD-ROM drive start each copy in the state the recorded call found them in.
 /// </summary>
 public sealed class CaseRunner : IServiceCallObserver {
     /// <summary>CF, PF, AF, ZF, SF, TF, IF, DF and OF.</summary>
@@ -228,13 +231,15 @@ public sealed class CaseRunner : IServiceCallObserver {
             // changed byte drops the instruction parsed from it. The EMS driver's own pages then replace those.
             _machine.RestoreDeviceState(devices);
         }
+        // CD files must be reopened after the snapshot restores the drive and media state.
+        string? fileProblem = DosFiles.Apply(_machine.Dos.FileManager, data.Files);
         // Held, not masked: the program's own masks stay as restored, and the hold lists where the copy
         // would have been interrupted. Under a hold the generated code's CheckExternalEvents also leaves
         // input and device events pending, as the interpreter's ExecuteNext does.
         _hold = _cpu.InterruptGate.HoldDelivery();
         _case = data;
         _state.IsRunning = true;
-        _result = new CopyResult { LowestStack = (ushort)data.Entry.Esp };
+        _result = new CopyResult { LowestStack = (ushort)data.Entry.Esp, FileRestoreProblem = fileProblem };
         _target = entry;
         _generatedDepth = 0;
         _enterVariant = false;

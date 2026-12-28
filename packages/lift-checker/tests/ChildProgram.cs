@@ -141,6 +141,28 @@ internal sealed class ChildProgram : IDisposable {
         new byte[0x900 - 0x802],
         [0x43, 0xC3]);                        // 900 inc bx; ret
 
+    /// <summary>A program that reads and clears MSCDEX's media-changed flag in a recorded function.</summary>
+    public void UseCdMediaChangeProgram() {
+        byte[] code = Assemble(
+            [0x0E, 0x07],                         // 00 push cs; pop es
+            [0x26, 0x8C, 0x06, 0x30, 0x00],       // 02 mov es:[0030],es: the request's buffer segment
+            [0xE8, 0x06, 0x00],                   // 07 call 0010
+            [0xCD, 0x20],                         // 0A int 20h
+            new byte[0x10 - 0x0C],
+            [0xBB, 0x20, 0x00],                   // 10 mov bx,0020h: request packet at es:bx
+            [0xB8, 0x10, 0x15, 0xCD, 0x2F],       // 13 mov ax,1510h; int 2Fh: send device request
+            [0x26, 0xA0, 0x41, 0x00, 0xC3],       // 18 mov al,es:[0041]; ret
+            new byte[0x20 - 0x1D],
+            [0x1A, 0x00, 0x03],                   // 20 packet length, drive subunit 0, IOCTL input
+            new byte[0x2E - 0x23],
+            [0x40, 0x00, 0x00, 0x00, 0x02, 0x00], // 2E buffer pointer and length
+            new byte[0x40 - 0x34],
+            [0x09, 0x00]);                        // 40 media-changed control code and result byte
+        File.WriteAllBytes(Path.Join(Fixture.Installed, "PROG.EXE"), SyntheticProgram.BuildExecutable(code));
+        File.AppendAllText(Fixture.InventoryPath, "1000:0010\t13\tread_media_change\t\t\tnone\t\n");
+        WriteConfig(startProgram: "PROG.EXE");
+    }
+
     /// <param name="startsProgram">Whether the menu starts PROG.EXE at all.</param>
     /// <param name="sameFirstInstruction">
     /// Whether the two programs' functions at 2A start with the same instruction. The generator then has one

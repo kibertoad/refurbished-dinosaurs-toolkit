@@ -145,7 +145,7 @@ internal sealed class Checker {
                 }
                 report.Cases++;
                 CaseOutcome outcome =
-                    CheckCase(runner, machine, data, ram, (runSegment, runOffset), entry, reached,
+                    CheckCase(runner, data, ram, (runSegment, runOffset), entry, reached,
                         only is null ? null : Path.Join(_paths.Reports(_config), "trace", Inventory.Key(row.Start), Path.GetFileName(directory)));
                 string difference = outcome.Difference;
                 if (outcome.Notes.Count > 0) {
@@ -194,19 +194,15 @@ internal sealed class Checker {
     /// <summary>What one case gave.</summary>
     private sealed record CaseOutcome(string Result, string Difference, string Replay, CopyResult Original, CopyResult Lifted, List<string> Notes);
 
-    private static CaseOutcome CheckCase(
-        CaseRunner runner, Machine machine, CaseData data, byte[] ram, (ushort, ushort) entry,
+    private CaseOutcome CheckCase(
+        CaseRunner runner, CaseData data, byte[] ram, (ushort, ushort) entry,
         Func<int, Action> generated, HashSet<(ushort, bool)> reached, string? trace) {
-        string? fileProblem = DosFiles.Apply(machine.Dos.FileManager, data.Files);
         CopyResult original = runner.RunOriginal(data, ram, entry);
         // A case whose original copy failed is a harness failure whatever the lifted copy does, and
         // that copy would run to the same limits, so it is not run.
         bool originalRan = original.Failure is null && original.UnrecordedReadCount == 0;
         CopyResult lifted = new();
         if (originalRan) {
-            // Always applied, also after a problem before the original's copy: that copy moved the positions.
-            string? liftedFileProblem = DosFiles.Apply(machine.Dos.FileManager, data.Files);
-            fileProblem ??= liftedFileProblem;
             lifted = runner.RunLifted(data, ram, entry, generated);
         }
         if (trace is not null) {
@@ -219,8 +215,11 @@ internal sealed class Checker {
                 ? "differs from the recording: " + string.Join(", ", replayDifferences)
                 : "as recorded"
             : "";
-        if (fileProblem is not null) {
+        if ((original.FileRestoreProblem ?? lifted.FileRestoreProblem) is { } fileProblem) {
             replay += (replay.Length > 0 ? "; " : "") + fileProblem;
+        }
+        if (_config.CdDrive is not null && data.Devices?.CdRom is null) {
+            replay += (replay.Length > 0 ? "; " : "") + "case has no CD-ROM snapshot: run record again";
         }
         CaseOutcome Outcome(string result, string difference, List<string>? notes = null) =>
             new(result, difference, replay, original, lifted, notes ?? []);

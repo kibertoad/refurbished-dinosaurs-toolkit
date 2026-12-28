@@ -85,8 +85,8 @@ from the calls already kept, it saves a case in `GAME_DIR/lift/cases/<file>/<sta
 registers and flags at entry, the first 1088 KiB of memory, the address the call returned to and
 whether it was near or far, the registers at the return, every port read the call made outside
 hardware interrupts, the files DOS had open, and the state of the interrupt controllers, the
-timer and the EMS driver with all its pages (Spice86's `Machine.CaptureDeviceState`, asked for those
-three devices only). The EMS pages are in a file of their own, `ems.json.gz`, and hold up to 8 MiB
+timer, the EMS driver with all its pages, and MSCDEX and the CD-ROM drive when `--cd` is supplied.
+The EMS pages are in a file of their own, `ems.json.gz`, and hold up to 8 MiB
 a case when the program has allocated all of them. A call that never returns, or that
 reads ports more than 50,000 times, is not kept.
 
@@ -144,10 +144,13 @@ runs two copies:
   stack above its entry level;
 - the function's generated method, callees as the original's code.
 
-Before each copy it puts the interrupt controllers, the timer and the EMS driver back in the state the
-case saved (a case without `ems.json.gz` leaves the EMS driver as the copy before left it), holds
-hardware interrupt delivery (`HardwareInterruptGate.HoldDelivery`) until the copy ends, opens the files DOS
-had open at the recorded call's entry at their handles and positions, and gives the copy the
+Before each copy it restores the device state saved in the case. A case without `ems.json.gz`
+leaves the EMS driver as the previous copy left it. The CD snapshot includes the drive's door,
+media-change and playback state. Mount the same image with `--cd` during `record` and `check`.
+For older CD cases without a snapshot, `check` reports the missing snapshot in `cases.tsv` under
+`replay`. Run `record` again to capture it. After restoring devices, the checker opens the files DOS
+had open at the recorded call's entry at their handles and positions, holds hardware interrupt
+delivery (`HardwareInterruptGate.HoldDelivery`) until the copy ends, and gives the copy the
 recorded port reads, per port and width in recorded order. No port access reaches a device during
 a check. Under the hold the controllers keep the masks the program set, no interrupt reaches the
 CPU, and the generated code's `CheckExternalEvents` leaves input and device events pending, as the
@@ -290,11 +293,9 @@ While any of these gaps stands, `inventory` writes no function as `verified`, wh
 show, and prints the list:
 
 - memory writes are compared by byte, so the width of a write is not compared;
-- a case restores the recorded PIC, PIT and EMS state and the DOS open files. The bundled Spice86
-  can also capture and restore MSCDEX and CD-ROM drive state, which the checker leaves out of its
-  case snapshots along with VGA, DMA, Sound Blaster, the mouse and XMS drivers, and other DOS state.
-  A function that allocates XMS memory or reads CD drive status can disagree with correct lifted
-  code if the previous copy changed that state;
+- case snapshots omit VGA, DMA, Sound Blaster, the mouse and XMS drivers, queued CD audio, and
+  DOS state beyond the open files. A function that allocates XMS memory can disagree with correct
+  lifted code if the previous copy changed that state;
 - file contents on C: are not put back to the recorded call's state: the check starts from a new
   copy of the run's C: folder, and a file one copy writes stays written for the copies after it.
 

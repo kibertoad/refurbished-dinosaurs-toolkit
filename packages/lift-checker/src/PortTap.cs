@@ -1,7 +1,5 @@
 namespace RefurbishedDinosaurs.LiftChecker;
 
-using System.Reflection;
-
 using Spice86.Core.Emulator.IOPorts;
 
 /// <summary>A port access: the port, its width in bytes and the value.</summary>
@@ -13,10 +11,10 @@ internal readonly record struct PortAccess(ushort Port, int Width, uint Value);
 /// writes, and passes nothing to the devices, so the two copies of a case see the same values.
 /// </summary>
 internal sealed class PortTap {
-    private readonly Dictionary<int, IIOPortHandler> _devices;
+    private readonly IReadOnlyDictionary<int, IIOPortHandler> _devices;
     private Dictionary<(ushort, int), Queue<uint>> _replay = [];
 
-    private PortTap(Dictionary<int, IIOPortHandler> devices) {
+    private PortTap(IReadOnlyDictionary<int, IIOPortHandler> devices) {
         _devices = devices;
     }
 
@@ -34,12 +32,7 @@ internal sealed class PortTap {
 
     /// <summary>Puts a tap on every port of <paramref name="dispatcher"/>.</summary>
     public static PortTap Install(IOPortDispatcher dispatcher) {
-        // The dispatcher keeps its handlers in a private dictionary; the tap needs them to pass
-        // accesses on, and ReplaceIOPortHandler is the public way to put itself in front.
-        FieldInfo field = typeof(IOPortDispatcher).GetField("_ioPortHandlers", BindingFlags.Instance | BindingFlags.NonPublic)
-            ?? throw new MissingFieldException("IOPortDispatcher._ioPortHandlers is gone; this Spice86 revision is not supported");
-        Dictionary<int, IIOPortHandler> registered = (Dictionary<int, IIOPortHandler>)field.GetValue(dispatcher)!;
-        PortTap tap = new(new Dictionary<int, IIOPortHandler>(registered));
+        PortTap tap = new(dispatcher.GetIOPortHandlers());
         for (int port = 0; port <= ushort.MaxValue; port++) {
             dispatcher.ReplaceIOPortHandler(port, new Handler(tap, (ushort)port));
         }
