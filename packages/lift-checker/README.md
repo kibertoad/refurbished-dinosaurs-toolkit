@@ -147,9 +147,9 @@ runs two copies:
 Before each copy it restores the device state saved in the case. A case without `ems.json.gz`
 leaves the EMS driver as the previous copy left it. The CD snapshot includes the drive's door,
 media-change and playback state. Mount the same image with `--cd` during `record` and `check`.
-For older CD cases without a snapshot, `check` reports the missing snapshot in `cases.tsv` under
-`replay`. Run `record` again to capture it. After restoring devices, the checker opens the files DOS
-had open at the recorded call's entry at their handles and positions, holds hardware interrupt
+For older CD cases without a snapshot, `check` reports `original failed` in `cases.tsv` and skips
+both copies. Run `record` again to capture the snapshot. After restoring devices, the checker opens
+the files DOS had open at the recorded call's entry at their handles and positions, holds hardware interrupt
 delivery (`HardwareInterruptGate.HoldDelivery`) until the copy ends, and gives the copy the
 recorded port reads, per port and width in recorded order. No port access reaches a device during
 a check. Under the hold the controllers keep the masks the program set, no interrupt reaches the
@@ -296,6 +296,7 @@ show, and prints the list:
 - case snapshots omit VGA, DMA, Sound Blaster, the mouse and XMS drivers, queued CD audio, and
   DOS state beyond the open files. A function that allocates XMS memory can disagree with correct
   lifted code if the previous copy changed that state;
+- changes to CD-ROM device state at return are outside the comparison;
 - file contents on C: are not put back to the recorded call's state: the check starts from a new
   copy of the run's C: folder, and a file one copy writes stays written for the copies after it.
 

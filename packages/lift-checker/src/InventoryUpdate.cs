@@ -15,6 +15,7 @@ internal static class InventoryUpdate {
     public static readonly string[] ComparisonGaps = [
         "memory writes are compared by byte, so the width of a write is not compared",
         "some device state is not put back to the recorded call's state: VGA, DMA, Sound Blaster, mouse and XMS drivers, queued CD audio and DOS beyond its open files",
+        "CD-ROM state at return is not compared",
         "file contents on C: are not put back to the recorded call's state: the check starts from a new copy of the run's C: folder, and a file one copy writes stays written for the copies after it",
     ];
 

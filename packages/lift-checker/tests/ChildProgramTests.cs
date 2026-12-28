@@ -137,14 +137,17 @@ public sealed class ChildProgramTests {
         game.WriteConfig(cdDrive: "E", startProgram: "PROG.EXE");
         (int wrongDrive, _, string wrongDriveError) = game.Run("check", "--function", "1000:0010");
         Assert.Equal(1, wrongDrive);
-        Assert.Contains("CD-ROM drive D:", wrongDriveError);
+        Assert.Equal($"{directory} was recorded with CD-ROM drive D: mount the recorded image at that drive", wrongDriveError.TrimEnd());
 
         data.Devices = data.Devices with { CdRom = null };
         data.Save(directory, CaseData.LoadRam(directory));
         game.WriteConfig(startProgram: "PROG.EXE");
         (int oldCase, _, string oldCaseError) = game.Run("check", "--function", "1000:0010");
         Assert.Equal((0, ""), (oldCase, oldCaseError));
-        Assert.Contains("case has no CD-ROM snapshot", Assert.Single(SyntheticProgram.ReadTsv(report))["replay"]);
+        result = Assert.Single(SyntheticProgram.ReadTsv(report));
+        Assert.Equal("original failed", result["result"]);
+        Assert.Contains("case has no CD-ROM snapshot", result["first difference"]);
+        Assert.Equal(("0", "0"), (result["original events"], result["lifted events"]));
     }
 
     [Fact]
