@@ -117,6 +117,40 @@ public sealed class ChildProgramTests {
     }
 
     [Fact]
+    public void EachCopyStartsWithTheRecordedCdMediaChangeFlag() {
+        using ChildProgram game = new();
+        game.UseCdMediaChangeProgram();
+        (int record, _, string recordError) = game.Run("record");
+        Assert.Equal((0, ""), (record, recordError));
+        string caseRoot = Path.Join(game.Fixture.GameDir, "lift", "cases", "PROG.EXE", "1000_0010");
+        string directory = Assert.Single(Directory.GetDirectories(caseRoot));
+        CaseData data = CaseData.Load(directory);
+        Assert.True(Assert.Single(data.Devices!.CdRom!.Drives).Drive.MediaChanged);
+        Assert.Equal(0xFFu, data.Exit.Eax & 0xFF);
+
+        (int check, _, string checkError) = game.Run("check", "--function", "1000:0010");
+        Assert.Equal((0, ""), (check, checkError));
+        string report = Path.Join(game.Fixture.Reports, "cases.partial.tsv");
+        Dictionary<string, string> result = Assert.Single(SyntheticProgram.ReadTsv(report));
+        Assert.Equal(("agree", "as recorded"), (result["result"], result["replay"]));
+
+        game.WriteConfig(cdDrive: "E", startProgram: "PROG.EXE");
+        (int wrongDrive, _, string wrongDriveError) = game.Run("check", "--function", "1000:0010");
+        Assert.Equal(1, wrongDrive);
+        Assert.Equal($"{directory} was recorded with CD-ROM drive D: mount the recorded image at that drive", wrongDriveError.TrimEnd());
+
+        data.Devices = data.Devices with { CdRom = null };
+        data.Save(directory, CaseData.LoadRam(directory));
+        game.WriteConfig(startProgram: "PROG.EXE");
+        (int oldCase, _, string oldCaseError) = game.Run("check", "--function", "1000:0010");
+        Assert.Equal((0, ""), (oldCase, oldCaseError));
+        result = Assert.Single(SyntheticProgram.ReadTsv(report));
+        Assert.Equal("original failed", result["result"]);
+        Assert.Contains("case has no CD-ROM snapshot", result["first difference"]);
+        Assert.Equal(("0", "0"), (result["original events"], result["lifted events"]));
+    }
+
+    [Fact]
     public void ACdImageAndTheConfigsDriveNeedEachOther() {
         using ChildProgram game = new();
         Directory.CreateDirectory(game.Fixture.Generated);

@@ -27,7 +27,7 @@ the same checker.
 
 The checker runs Spice86 in-process and needs Spice86 features that no nuget.org release of
 Spice86 has yet: an event for each DOS or BIOS service call, the generator's `AsmExact` level
-(`--GeneratedCode`), state capture and restore for the PIC and the PIT, and a hold on
+(`--GeneratedCode`), state capture and restore for the PIC, PIT and EMS driver, and a hold on
 hardware interrupt delivery. The package is built against Spice86 from source at the commit that
 `Spice86.props` pins and carries Spice86's assemblies, with Spice86's licence and notice in
 `licenses/Spice86/`. `dinorefurb-lift version` prints that commit. The record, the generated code
@@ -85,8 +85,8 @@ from the calls already kept, it saves a case in `GAME_DIR/lift/cases/<file>/<sta
 registers and flags at entry, the first 1088 KiB of memory, the address the call returned to and
 whether it was near or far, the registers at the return, every port read the call made outside
 hardware interrupts, the files DOS had open, and the state of the interrupt controllers, the
-timer and the EMS driver with all its pages (Spice86's `Machine.CaptureDeviceState`, asked for those
-three devices only). The EMS pages are in a file of their own, `ems.json.gz`, and hold up to 8 MiB
+timer, the EMS driver with all its pages, and MSCDEX and the CD-ROM drive when `--cd` is supplied.
+The EMS pages are in a file of their own, `ems.json.gz`, and hold up to 8 MiB
 a case when the program has allocated all of them. A call that never returns, or that
 reads ports more than 50,000 times, is not kept.
 
@@ -144,10 +144,13 @@ runs two copies:
   stack above its entry level;
 - the function's generated method, callees as the original's code.
 
-Before each copy it puts the interrupt controllers, the timer and the EMS driver back in the state the
-case saved (a case without `ems.json.gz` leaves the EMS driver as the copy before left it), holds
-hardware interrupt delivery (`HardwareInterruptGate.HoldDelivery`) until the copy ends, opens the files DOS
-had open at the recorded call's entry at their handles and positions, and gives the copy the
+Before each copy it restores the device state saved in the case. A case without `ems.json.gz`
+leaves the EMS driver as the previous copy left it. The CD snapshot includes the drive's door,
+media-change and playback state. Mount the same image with `--cd` during `record` and `check`.
+For older CD cases without a snapshot, `check` reports `original failed` in `cases.tsv` and skips
+both copies. Run `record` again to capture the snapshot. After restoring devices, the checker opens
+the files DOS had open at the recorded call's entry at their handles and positions, holds hardware interrupt
+delivery (`HardwareInterruptGate.HoldDelivery`) until the copy ends, and gives the copy the
 recorded port reads, per port and width in recorded order. No port access reaches a device during
 a check. Under the hold the controllers keep the masks the program set, no interrupt reaches the
 CPU, and the generated code's `CheckExternalEvents` leaves input and device events pending, as the
@@ -290,12 +293,10 @@ While any of these gaps stands, `inventory` writes no function as `verified`, wh
 show, and prints the list:
 
 - memory writes are compared by byte, so the width of a write is not compared;
-- device state that Spice86 keeps in C# objects other than the PIC, the PIT and the EMS driver (VGA,
-  DMA, Sound Blaster, mouse driver, XMS driver, CD drive, DOS beyond its open files) is not put back to
-  the recorded call's state, though Spice86 can capture all of it but the CD drive. A copy
-  starts with what the copies before it left, so a function that allocates XMS memory or asks the
-  CD drive for its status can be reported as disagreeing when its lifted code is
-  right;
+- case snapshots omit VGA, DMA, Sound Blaster, the mouse and XMS drivers, queued CD audio, and
+  DOS state beyond the open files. A function that allocates XMS memory can disagree with correct
+  lifted code if the previous copy changed that state;
+- changes to CD-ROM device state at return are outside the comparison;
 - file contents on C: are not put back to the recorded call's state: the check starts from a new
   copy of the run's C: folder, and a file one copy writes stays written for the copies after it.
 
@@ -328,9 +329,11 @@ dotnet test --project packages/lift-checker/tests/RefurbishedDinosaurs.LiftCheck
 
 Keep the checkout outside this repository, so that Spice86's projects do not pick up the toolkit's
 build settings. The tests record and check a synthetic program, assembled in
-`tests/SyntheticProgram.cs`, in the pinned Spice86. To move to another Spice86, change `Spice86Commit` in `Spice86.props`, check out
-that commit, run the tests, and release the change: the record, the generated code and the check
-all depend on it.
+`tests/SyntheticProgram.cs`, in the pinned Spice86. To update to a new
+[Spice86 Development Build](https://github.com/OpenRakis/Spice86/releases/tag/latest), resolve its
+`latest` tag to a full commit SHA and set `Spice86Commit` in `Spice86.props`. Check out that commit,
+run the tests, and release the checker. The pin keeps builds reproducible when Spice86 moves
+the tag to the next development release.
 
 ## Output to keep
 

@@ -9,6 +9,6 @@
   -->
   <PropertyGroup>
     <Spice86Repository>https://github.com/OpenRakis/Spice86</Spice86Repository>
-    <Spice86Commit>4eb927c4a8c1214ec5ffaf183cf385b6bd428a5c</Spice86Commit>
+    <Spice86Commit>feccc19c47209bc5b34130c389370878bcafc9b5</Spice86Commit>
   </PropertyGroup>
 </Project>

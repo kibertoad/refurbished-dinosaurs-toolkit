@@ -106,7 +106,7 @@ internal sealed class CaseData {
     public List<OpenFile> Files { get; init; } = [];
 
     /// <summary>
-    /// The state of the interrupt controllers, the timer and the EMS driver at the call's entry, from
+    /// The state of the interrupt controllers, timer, EMS driver and configured CD-ROM drive at the call's entry, from
     /// <c>Machine.CaptureDeviceState</c>. Null in a case recorded before the checker saved it; such a
     /// case leaves the check machine's devices as they are. The EMS driver's part holds every allocated
     /// page, so it is in a compressed file of its own; a case without that file leaves the driver as it is.
