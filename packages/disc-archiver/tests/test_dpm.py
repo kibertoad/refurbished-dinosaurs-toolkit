@@ -318,6 +318,22 @@ def steps(found: Dpm) -> list[int]:
 
 
 class MeasurementTests(unittest.TestCase):
+    def test_calibration_reports_each_location_before_the_first_pass(self) -> None:
+        drive = FakeDrive(FakeDisc())
+        messages: list[str] = []
+        result = measure(drive, drive.clock, 0, 30_000, Settings(), messages.append)
+
+        self.assertIsNotNone(result.dpm)
+        first_pass = next(i for i, message in enumerate(messages) if message.startswith("DPM: pass 1 "))
+        self.assertEqual(
+            [message for message in messages[:first_pass] if message.startswith("DPM: calibration location")],
+            [
+                "DPM: calibration location 1/3, sector 0",
+                "DPM: calibration location 2/3, sector 20000",
+                f"DPM: calibration location 3/3, sector {30_000 - Settings().sweep - 1}",
+            ],
+        )
+
     def test_slow_failed_reads_still_report_progress(self) -> None:
         drive = FakeDrive(FakeDisc(), failing=[0, 50, 100])
         messages: list[str] = []
