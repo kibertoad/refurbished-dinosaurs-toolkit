@@ -291,7 +291,8 @@ depends on the distance to the sector answers the reads past some distance a who
 sooner than those before it, so the drops do not come a turn apart; the fit of every read time
 counts those whole turns. Entries are `--dpm-resolution` sectors apart (50), in
 `--dpm-passes` passes (2) whose disagreement is the jitter. It takes several minutes; leave the
-computer idle meanwhile. During each pass, the log reports attempted reads, the last sector and
+computer idle meanwhile. The log names each calibration location and its starting sector before
+reading it. During each pass, the log reports attempted reads, the last sector and
 the number of read failures roughly every 30 seconds as drive calls return. It runs on Windows
 only, through SCSI pass-through, with the drive the
 dump was made in, or later in any drive with `disc-archiver dpm` (below).

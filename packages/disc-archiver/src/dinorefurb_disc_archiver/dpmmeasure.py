@@ -496,7 +496,8 @@ class _Measurement:
         positions = list(range(self.first, self.end - settings.sweep - 1, settings.recalibrate_every))
         positions.append(self.end - settings.sweep - 1)
         self.log(f"DPM: calibrating the rotation at {len(positions)} places")
-        for lba in positions:
+        for number, lba in enumerate(positions, start=1):
+            self.log(f"DPM: calibration location {number}/{len(positions)}, sector {lba}")
             calibration = self._calibrate(lba)
             if self.calibrations and calibration.lba <= self.calibrations[-1].lba:
                 continue
