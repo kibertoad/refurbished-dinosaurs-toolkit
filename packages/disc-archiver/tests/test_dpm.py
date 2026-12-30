@@ -318,6 +318,18 @@ def steps(found: Dpm) -> list[int]:
 
 
 class MeasurementTests(unittest.TestCase):
+    def test_slow_failed_reads_still_report_progress(self) -> None:
+        drive = FakeDrive(FakeDisc(), failing=[0, 50, 100])
+        messages: list[str] = []
+        measurement = dpmmeasure._Measurement(drive, drive.clock, 0, 101, Settings(), messages.append)
+
+        with mock.patch.object(dpmmeasure, "monotonic", side_effect=[0, 20, 40, 80]):
+            self.assertEqual(measurement._pass([0, 50, 100]), [None, None])
+        self.assertEqual(messages, [
+            "DPM: 2/3 reads attempted, last sector 50, 2 failed reads",
+            "DPM: 3/3 reads attempted, last sector 100, 3 failed reads",
+        ])
+
     def test_the_measurement_follows_the_disc(self) -> None:
         disc = FakeDisc([(10_000, 12_000, 0.03)])
         result = run(FakeDrive(disc))

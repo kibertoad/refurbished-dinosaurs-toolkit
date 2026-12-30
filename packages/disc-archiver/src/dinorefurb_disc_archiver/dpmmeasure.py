@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import math
 import statistics
+from time import monotonic
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Protocol
@@ -399,19 +400,29 @@ class _Measurement:
         fractions: list[float | None] = [None] * (len(points) - 1)
         anchored = False
         last = 0
+        failures = 0
+        next_report = monotonic() + 30
         for i, lba in enumerate(points):
             try:
                 self.drive.read(lba)
             except DriveError:
+                failures += 1
                 anchored = False
-                continue
-            now = self.clock()
-            if anchored and i:
-                elapsed = self._count(now - last)
-                if elapsed is not None:
-                    fractions[i - 1] = self._fraction(elapsed, lba)
-            anchored, last = True, now
-            if i and i % max(1, len(points) // 10) == 0:
+            else:
+                now = self.clock()
+                if anchored and i:
+                    elapsed = self._count(now - last)
+                    if elapsed is not None:
+                        fractions[i - 1] = self._fraction(elapsed, lba)
+                anchored, last = True, now
+            report_time = monotonic()
+            if report_time >= next_report:
+                self.log(
+                    f"DPM: {i + 1}/{len(points)} reads attempted, last sector {lba}, "
+                    f"{failures} failed reads"
+                )
+                next_report = report_time + 30
+            if anchored and i and i % max(1, len(points) // 10) == 0:
                 self.log(f"DPM: {100 * i // len(points)}% of the pass, sector {lba}")
         return fractions
 
