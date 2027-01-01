@@ -48,6 +48,10 @@ class Finding:
     copy: Path | None = None
     read: PregapRead | None = None
     safedisc: str | None = None
+    # For a manifest that records an image as its source: why the dump's files count as that image's.
+    evidence: str | None = None
+    # What redumper's steps after the dump found on the disc, for the SafeDisc note.
+    analysis: object = None
 
     def as_json(self) -> dict[str, object]:
         """The finding as a report entry; the copy's path is relative to the rip folder."""
@@ -58,6 +62,7 @@ class Finding:
             "copy": None if self.copy is None else self.copy.relative_to(self.folder).as_posix(),
             "record": None if self.read is None else self.read.content(),
             "safeDisc": self.safedisc,
+            "evidence": self.evidence,
         }
 
 
@@ -78,9 +83,10 @@ def _inspect(folder: Path, rip: _Rip) -> Finding:
     source = rip.manifest.get("source")
     source = source if isinstance(source, dict) else {}
     analysis = source.get("discAnalysis")
+    evidence = None
 
     def finding(status: str, reason: str | None = None, read: PregapRead | None = None) -> Finding:
-        return Finding(folder, status, reason, copy, read, pregapread.safedisc_note(read, analysis))
+        return Finding(folder, status, reason, copy, read, pregapread.safedisc_note(read, analysis), evidence, analysis)
 
     held = pregapread.load(copy) if copy.is_file() else None
     recorded = rip.split.get("firstTrackPregapRead")
@@ -96,9 +102,18 @@ def _inspect(folder: Path, rip: _Rip) -> Finding:
             return finding("problem", f"{copy.name} differs from the file the manifest records")
         if any(recorded.get(k) != v for k, v in held.content().items()):
             return finding("problem", f"{copy.name} differs from the manifest's firstTrackPregapRead")
-        return finding("complete", read=held)
+        found = finding("complete", read=held)
+        record = source.get("firstTrackPregapRead")
+        if isinstance(record, dict):
+            found.safedisc = record.get("safeDisc")
+        return found
     try:
-        read = _from_archival(folder, rip, source)
+        if source.get("kind") == "image":
+            matched = _from_raw_files(folder, rip)
+            read, evidence = matched.read, matched.evidence
+            analysis = analysis or matched.analysis
+        else:
+            read = _from_archival(folder, rip, source)
     except pregapread.PregapReadUnknown as reason:
         if held is not None:
             return finding("problem", f"{SPLIT}/ holds {copy.name}, which the manifest does not record: {reason}")
@@ -108,6 +123,19 @@ def _inspect(folder: Path, rip: _Rip) -> Finding:
     if copy.read_bytes() != read.text().encode("utf-8"):
         return finding("problem", f"{copy.name} differs from what {read.origin} says", read)
     return finding("notInManifest", read=read)
+
+
+def _from_raw_files(folder: Path, rip: _Rip) -> pregapread.Matched:
+    """The record of a rip whose manifest names an image as its source, as one does whose image was
+    repaired or converted by hand after the dump: from redumper's files in ``archival``, once they
+    prove to be of the copy's disc."""
+    states = sorted((folder / "archival").glob("*.state"))
+    if len(states) != 1:
+        raise pregapread.PregapReadUnknown(
+            f"the manifest records an image as the source, and archival/ holds {len(states) or 'no'} redumper .state "
+            f"{'files' if states else 'file'}"
+        )
+    return pregapread.from_raw_files(states[0].with_suffix(".cue"), read_cue(rip.sheet))
 
 
 def _from_archival(folder: Path, rip: _Rip, source: dict) -> PregapRead:  # type: ignore[type-arg]
@@ -173,14 +201,15 @@ def add(folder: Path, log: Log, *, dry_run: bool = False, now: Callable[[], date
     try:
         # A dry run has no file to hash, so its manifest, which is not written, lacks the hashes.
         hashes = {"path": name} if dry_run and writes else file_hashes(finding.copy, folder)
-        fields = _add_fields(manifest, finding.read, name, hashes)
+        fields = _add_fields(manifest, finding.read, name, hashes, finding.analysis)
         updates.append(
             {
                 "tool": {"name": "dinorefurb-disc-archiver", "version": package_version()},
                 "date": (now or (lambda: datetime.datetime.now(datetime.UTC)))().isoformat(timespec="seconds"),
                 "change": "firstTrackPregapRead",
                 "detail": f"{'wrote' if writes else 'recorded'} {name}, which says what the drive found in the first "
-                f"track's pregap, from archival's {finding.read.origin}",
+                f"track's pregap, from archival's {finding.read.origin}"
+                + (f". The manifest's source is an image: {finding.evidence}" if finding.evidence else ""),
                 "copy": name,
                 "fields": fields,
             }
@@ -205,7 +234,7 @@ def add(folder: Path, log: Log, *, dry_run: bool = False, now: Callable[[], date
     return Added(finding, writes, fields, notices)
 
 
-def _add_fields(manifest: dict, read: PregapRead, name: str, hashes: dict) -> list[str]:  # type: ignore[type-arg]
+def _add_fields(manifest: dict, read: PregapRead, name: str, hashes: dict, analysis: object) -> list[str]:  # type: ignore[type-arg]
     """Add the fields a rip by this version writes for the record to ``manifest``; return their paths."""
     outputs = manifest["outputs"]
     index = next(i for i, o in enumerate(outputs) if isinstance(o, dict) and o.get("format") == SPLIT)
@@ -226,7 +255,7 @@ def _add_fields(manifest: dict, read: PregapRead, name: str, hashes: dict) -> li
             output["notes"].append(pregapread.other_format_note(f"{name} holds it."))
             added.append(f"outputs[{output.get('format')}].notes")
     source = manifest["source"]
-    record = pregapread.source_record(read, None, source.get("discAnalysis"))
+    record = pregapread.source_record(read, None, analysis)
     manifest["source"] = _insert(
         source, "firstTrackPregapRead", record, ("dpm", "subchannel", "subchannelRefine", "firstTrackPregap")
     )

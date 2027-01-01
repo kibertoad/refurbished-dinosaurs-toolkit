@@ -270,16 +270,25 @@ disc-archiver backfill-pregap-read --input "D:\Discs" --add --accept-personal-us
 `backfill-pregap` above. It writes the `.pregap.json`, its `files` entry, notes and
 `verification.compared` item, and both `firstTrackPregapRead` fields, and appends to
 `inPlaceUpdates`. Each entry has the `folder`, `status`, `reason`, the `copy` in `bincue-split/`, the
-`record` and `safeDisc`. The `status` is one of:
+`record`, `safeDisc` and `evidence`. The `status` is one of:
 
 | Status | Meaning |
 |---|---|
 | `complete` | `bincue-split/` holds the record, and the manifest records the same. |
 | `missing` | redumper's files say what the drive found, and neither `bincue-split/` nor the manifest does. |
 | `notInManifest` | `bincue-split/` holds the record redumper's files give, and the manifest does not record it. |
-| `unknown` | Neither has it, and it cannot be worked out, as `reason` says: the manifest records no redumper dump from a drive, a file is missing, or the log does not say where the sectors lie. |
-| `problem` | Something `--add` refuses: `bincue-split/` holds another record than redumper's files or the manifest give, or the manifest records a file `bincue-split/` lacks. |
+| `unknown` | Neither has it, and it cannot be worked out, as `reason` says: there is no redumper dump from a drive, a file is missing, or the log does not say where the sectors lie. |
+| `problem` | Something `--add` refuses: `bincue-split/` holds another record than redumper's files or the manifest give, the manifest records a file `bincue-split/` lacks, or the dump in `archival/` is not known to be of the image's disc. |
 | `notReference` | The manifest lists no `bincue-split` copy, or its cue sheet is not in `bincue-split/`. |
+
+A manifest can name an image as its source although `archival/` holds redumper's dump, as when the
+image was repaired or converted by hand after the dump. Then the files themselves have to show it:
+`archival/` holds one `.state`, redumper's log beside it shows a dump from a drive, its table of contents
+has the image's tracks and lead-out, and `.state` and `.scram` hold that disc. Up to 144 sectors of track
+1 that the drive read without an error are compared with the `.scram`. A repaired image may differ
+in one sector, or one in 50, but not in the volume descriptor, and at least 8 sectors with data have to be equal.
+Two pressings whose data is equal cannot be told apart this way. `evidence` and the `inPlaceUpdates`
+entry say what was found, and the rest of `source` stays as it was.
 
 Exit codes: `0` every rip is `complete` or `unknown` afterwards (or, in a folder of rips,
 `notReference`; without `--add`, before), `1` the input holds no rip, `2` usage error or notice not

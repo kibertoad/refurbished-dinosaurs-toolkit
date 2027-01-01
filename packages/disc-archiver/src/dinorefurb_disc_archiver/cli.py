@@ -305,6 +305,8 @@ def _backfill_read(arguments: argparse.Namespace) -> int:
         finding = backfillread.inspect(folder)
         if finding.reason is not None:
             _log(f"{folder.name}: {finding.status}: {finding.reason}")
+        if finding.evidence is not None:
+            _log(f"{folder.name}: the manifest's source is an image: {finding.evidence}")
         if finding.safedisc is not None:
             _log(f"{folder.name}: {finding.safedisc}")
         if not arguments.add or finding.status not in backfillread.ADDABLE:

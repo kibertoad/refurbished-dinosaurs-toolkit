@@ -495,6 +495,88 @@ class CopyTests(unittest.TestCase):
         self.assertIn("Game.state is not beside the dump", entry["reason"])
         self.assertEqual((self.rip_dir / MANIFEST_NAME).read_bytes(), before)
 
+    def make_image(self, *, log: str | None = None, disc: bytes = ISO, repaired: tuple[int, ...] = ()) -> bytes:
+        """Turn the rip into one whose manifest names an image as its source, with redumper's whole
+        dump of ``disc`` in ``archival``. The copy differs from it in the sectors ``repaired``."""
+        self.rip()
+        self.make_older()
+        archival = self.rip_dir / "archival"
+        split = read_cue(self.rip_dir / "bincue-split" / "Game.cue")
+        track = split.tracks[0]
+        for path in archival.iterdir():
+            path.unlink()
+        sectors = [edc_sector(lba, disc[lba * 2048 : (lba + 1) * 2048]) for lba in range(track.length)]
+        whole = bytearray(track.source.read_bytes())
+        whole[: track.length * 2352] = b"".join(
+            edc_sector(lba, b"\x77" * 2048) if lba in repaired else edc_sector(lba, ISO[lba * 2048 : (lba + 1) * 2048])
+            for lba in range(track.length)
+        )
+        track.source.write_bytes(whole)
+        if log is None:
+            lines = ["disc TOC:"]
+            for t in split.tracks:
+                lines += [f"  track {t.number} {{ x }}", f"    index 01 {{ LBA: {t.index1:6}, MSF: 00:00:00 }}"]
+            lines += ["  track A {  data }", f"    index 01 {{ LBA: {split.total_sectors:6}, MSF: 00:00:00 }}", "", ""]
+            head, tail = redumper_log(pregap_start=START, write_offset=0).split("disc TOC:")
+            log = head + "\n".join(lines) + tail[tail.index("media errors") :]
+        write_dump(archival / "Raw.cue", log=log)
+        rest = split.total_sectors - 2
+        for suffix, scale in ((".scram", 4), (".state", 1)):
+            with (archival / f"Raw{suffix}").open("r+b") as handle:
+                handle.seek(-dataerrors.STATE_FIRST_LBA * DUMP_SAMPLES * scale)
+                body = b"".join(scramble(s) for s in sectors) if scale == 4 else bytes([GOOD]) * (len(sectors) * DUMP_SAMPLES)
+                handle.write(body + bytes([GOOD]) * ((rest + 2 - len(sectors)) * DUMP_SAMPLES * scale))
+        path = self.rip_dir / MANIFEST_NAME
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        manifest["source"] = {"kind": "image", "file": "Game.cue", "discAnalysis": None, "handFilled": {"why": "repaired"}}
+        path.write_bytes((json.dumps(manifest, indent=2) + "\n").encode("utf-8"))
+        return path.read_bytes()
+
+    def test_backfill_takes_the_dump_of_an_image_by_its_files(self) -> None:
+        self.make_image(repaired=(20,))
+        code, entry, err = self.backfill("--add", "--accept-personal-use")
+        self.assertEqual((code, entry["result"]), (EXIT_OK, "added"), err)
+        self.assertEqual(entry["record"]["ranges"][-1], {"first": -135, "last": -1, "read": "empty"})
+        self.assertIn("STANDIN DRIVE 100", entry["evidence"])
+        after = json.loads((self.rip_dir / MANIFEST_NAME).read_text(encoding="utf-8"))
+        source = after["source"]
+        self.assertEqual(source["firstTrackPregapRead"]["origin"], "Raw.state")
+        self.assertEqual((source["kind"], source["file"], source["handFilled"]), ("image", "Game.cue", {"why": "repaired"}))
+        self.assertIn("The manifest's source is an image: Raw.log shows redumper's dump", after["inPlaceUpdates"][0]["detail"])
+        self.assertEqual(self.backfill()[1]["status"], "complete")
+
+    def assert_image_refused(self, before: bytes, status: str, reason: str) -> None:
+        _, entry, _ = self.backfill("--add", "--accept-personal-use")
+        self.assertEqual(entry["status"], status, entry["reason"])
+        self.assertIn(reason, entry["reason"])
+        self.assertEqual((self.rip_dir / MANIFEST_NAME).read_bytes(), before)
+        self.assertFalse((self.rip_dir / COPY).exists())
+
+    def test_backfill_refuses_an_images_files_without_a_dump_from_a_drive(self) -> None:
+        before = self.make_image(log="=== 2026-01-03 03:04:05 ====\n\narguments: split\n\ndisc write offset: +0\n")
+        self.assert_image_refused(before, "unknown", "does not show a dump and the drive configuration")
+
+    def test_backfill_refuses_an_images_files_of_another_disc(self) -> None:
+        other = bytes(b ^ 0x55 for b in ISO)
+        self.assert_image_refused(self.make_image(disc=other), "problem", "not known to be of the image's disc")
+
+    def test_backfill_does_not_take_sectors_of_zeros_as_proof(self) -> None:
+        # Sectors of zeros are the same on any disc, so a dump that shares only those proves nothing.
+        with mock.patch(f"{__name__}.ISO", ISO[: 20 * 2048] + bytes(len(ISO) - 20 * 2048)):
+            before = self.make_image()
+            self.assert_image_refused(before, "problem", "not known to be of the image's disc")
+
+    def test_backfill_refuses_an_images_files_of_another_mastering(self) -> None:
+        # Only the volume descriptor differs, as in the time it gives.
+        other = bytearray(ISO)
+        other[16 * 2048 + 820] ^= 1
+        self.assert_image_refused(self.make_image(disc=bytes(other)), "problem", "the volume descriptor differs")
+
+    def test_backfill_refuses_an_images_files_with_another_layout(self) -> None:
+        self.assert_image_refused(
+            self.make_image(log=redumper_log(pregap_start=START, write_offset=0, lead_out=999)), "problem", "another lead-out"
+        )
+
     def test_backfill_replaces_an_unknown_record(self) -> None:
         # The rip's log gave no write offset, and a later split logged it.
         self.rip(lambda sheet: write_dump(sheet, log=redumper_log(pregap_start=START)))

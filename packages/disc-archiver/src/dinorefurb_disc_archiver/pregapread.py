@@ -48,6 +48,11 @@ KINDS = (DATA, EMPTY, DAMAGED, FAILED, NOT_READ)
 # Every sector of the pregap that SafeDisc is known to read lies in its last second.
 SAFEDISC_FIRST = -75
 
+SPREAD = 128
+"""How many sectors spread over track 1 tell whether a dump is of the image's disc."""
+LEAST_EQUAL = 8
+"""The fewest sectors with data that have to be equal for that."""
+
 _SYNC = b"\x00" + b"\xff" * 10 + b"\x00"
 _STATE_SKIP = 0
 _STATE_LAST = 4
@@ -56,6 +61,9 @@ _SAMPLES = dataerrors.STATE_SAMPLES
 # ("dump already exists") or one that only ran another command on the drive does not.
 _DUMP_STARTED = re.compile(r"^disc TOC:", re.MULTILINE)
 _ARGUMENTS = re.compile(r"^arguments: (.*)$", re.MULTILINE)
+# ``TOC::print`` (``cd/toc.ixx``): "track N { flags }", "track A" for the lead-out, and index lines.
+_TOC_TRACK = re.compile(r"^\s*track (\d+|A) \{")
+_TOC_INDEX1 = re.compile(r"^\s*index 01 \{ LBA:\s*(?:\[\s*)?(-?\d+)")
 _WRITE_OFFSET = re.compile(r"^disc write offset: ([+-]?\d+)\s*$", re.MULTILINE)
 # What keeps a dump from asking for every sector from the drive's pre-gap start on.
 _NOT_ALL_ASKED = re.compile(r"(?:^|\s)--(?:lba-start|skip)")
@@ -177,14 +185,36 @@ def find(sheet: Path, disc: Disc, log: Log) -> PregapRead | None:
     return record
 
 
+@dataclass(frozen=True)
+class _Dump:
+    """A dump's files and what redumper's log says of them: the disc's write ``offset``, the first
+    sample ``asked`` for (None when the log does not show that the dump asked for every sector from
+    the drive's start on), the ``drive`` configuration, the log's whole ``text`` and the part the
+    dump's own ``run`` wrote."""
+
+    state: Path
+    scram: Path
+    log: Path
+    offset: int
+    asked: int | None
+    drive: dict[str, object]
+    text: str
+    run: str
+
+
 def from_dump(sheet: Path, disc: Disc) -> PregapRead:
-    """What redumper's files beside the dump's cue sheet ``sheet`` say of the pregap.
+    """What redumper's files beside the dump's cue sheet ``sheet`` say of the pregap. Only the
+    sheet's name is used: ``disc`` gives its tracks.
 
     Only the parts of the files that hold the pregap and sector 0 are read.
 
     :raises PregapReadUnknown: a file is missing or cannot be read, the log does not say where the sectors lie, or
         sector 0 of a data track is not where it says.
     """
+    return _from_dump(_open_dump(sheet), disc)
+
+
+def _open_dump(sheet: Path) -> _Dump:
     from . import backends
 
     state_path, scram_path, log_path = (sheet.with_name(sheet.stem + s) for s in (".state", ".scram", ".log"))
@@ -210,8 +240,13 @@ def from_dump(sheet: Path, disc: Disc) -> PregapRead:
     all_asked = arguments is not None and not _NOT_ALL_ASKED.search(arguments.group(1)) and "forced stop" not in run
     # The first sample the dump asked for, on the files' sample grid with LBA 0 at 0.
     asked = int(drive["pregapStart"]) * _SAMPLES - int(drive["readOffset"]) if all_asked else None  # type: ignore[call-overload]
+    return _Dump(state_path, scram_path, log_path, offset, asked, drive, text, run)
+
+
+def _from_dump(dump: _Dump, disc: Disc) -> PregapRead:
+    state_path, scram_path, log_path, offset, asked = dump.state, dump.scram, dump.log, dump.offset, dump.asked
     # Where in each sector the samples of the drive's next read begin.
-    split = -(offset + int(drive["readOffset"])) % _SAMPLES  # type: ignore[call-overload]
+    split = -(offset + int(dump.drive["readOffset"])) % _SAMPLES  # type: ignore[call-overload]
     count = LAST - FIRST + 2  # The pregap and sector 0.
     position = (FIRST - dataerrors.STATE_FIRST_LBA) * _SAMPLES + offset
     if position < 0:
@@ -238,6 +273,114 @@ def from_dump(sheet: Path, disc: Disc) -> PregapRead:
     if is_data and not _addressed(dataerrors.unscramble(samples[-RAW_SECTOR:]), 0):
         raise PregapReadUnknown(f"sector 0 is not where the disc write offset {offset} in {log_path.name} puts it in {scram_path.name}")
     return PregapRead(_ranges(kinds[:-1]), disc.tracks[0].length, state_path.name)
+
+
+@dataclass(frozen=True)
+class Matched:
+    """What :func:`from_raw_files` found: the record ``read``, redumper's ``analysis`` of the disc
+    from its log (see ``backends.redumper_disc_analysis``), and the ``evidence``, in words, that
+    redumper dumped the image's disc from a drive into these files."""
+
+    read: PregapRead
+    analysis: dict[str, object] | None
+    evidence: str
+
+
+def from_raw_files(sheet: Path, disc: Disc) -> Matched:
+    """What redumper's files named after ``sheet`` say of the pregap of the image ``disc``, when
+    nothing records that the image was made from them.
+
+    The log has to show a dump from a drive whose table of contents is the image's, the ``.state``
+    and ``.scram`` have to hold the disc it lists, and the sectors compared have to be the
+    image's (see :func:`_compare`).
+
+    :raises PregapReadUnknown: as :func:`from_dump`.
+    :raises DiscError: the files hold another disc.
+    """
+    from . import backends
+
+    dump = _open_dump(sheet)
+    read = _from_dump(dump, disc)
+    session = disc.sessions[0]
+    tracks, lead_out = _first_session(dump.run)
+    wanted = [(t.number, t.index1) for t in session.tracks]
+    if tracks != wanted or lead_out != session.lead_out:
+        raise DiscError(f"{dump.log.name} lists other tracks or another lead-out than the image has, so its dump is of another disc")
+    try:
+        states, samples = dump.state.stat().st_size, dump.scram.stat().st_size
+    except OSError as error:
+        raise PregapReadUnknown(f"the dump's files cannot be read: {error}") from None
+    # A dump can miss the last samples before the lead-out, which the drive's offset puts past it.
+    if samples != states * 4 or states < (session.lead_out - 1 - dataerrors.STATE_FIRST_LBA) * _SAMPLES + dump.offset:
+        raise DiscError(f"{dump.state.name} and {dump.scram.name} do not hold the disc {dump.log.name} lists")
+    equal, compared = _compare(dump, disc)
+    evidence = (
+        f"{dump.log.name} shows redumper's dump from a drive ({dump.drive['vendor']} {dump.drive['product']}), its tracks are the "
+        f"image's, and {equal} of {compared} sectors of track 1 compared with {dump.scram.name} are equal"
+    )
+    return Matched(read, backends.redumper_disc_analysis(dump.text), evidence)
+
+
+def _first_session(run: str) -> tuple[list[tuple[int, int]], int | None]:
+    """The tracks of the first session in a dump's ``disc TOC:``, each number with the LBA of its
+    INDEX 01, and the session's lead-out."""
+    tracks: list[tuple[int, int]] = []
+    current = None
+    for line in run[run.index("disc TOC:") :].splitlines()[1:]:
+        if not line.strip():
+            break
+        if track := _TOC_TRACK.match(line):
+            current = track.group(1)
+        elif (index := _TOC_INDEX1.match(line)) and current is not None:
+            if current == "A":
+                return tracks, int(index.group(1))
+            tracks.append((int(current), int(index.group(1))))
+    return tracks, None
+
+
+def _compare(dump: _Dump, disc: Disc) -> tuple[int, int]:
+    """Compare sectors of the image's track 1 with the dump's: sectors 16 to 31, where a volume
+    describes itself, and :data:`SPREAD` spread over the track. Returns how many were equal, and
+    how many were compared.
+
+    A sector the drive did not read without an error, and one that holds only zeros in both, which
+    is the same on any disc, are left out. An image can have been repaired after the dump, so one
+    sector may differ, or one in 50, though not sector 16 of a data track, the volume descriptor, which
+    holds the time the disc was mastered.
+
+    :raises DiscError: more differ, or fewer than :data:`LEAST_EQUAL` are equal.
+    """
+    track = disc.tracks[0]
+    wanted = sorted({*range(16, min(32, track.length)), *(i * track.length // SPREAD for i in range(SPREAD))})
+    equal = compared = 0
+    descriptor = True
+    try:
+        with dump.state.open("rb") as states, dump.scram.open("rb") as samples:
+            for lba in wanted:
+                position = (lba - dataerrors.STATE_FIRST_LBA) * _SAMPLES + dump.offset
+                states.seek(position)
+                state = states.read(_SAMPLES)
+                if len(state) < _SAMPLES or min(state) <= dataerrors.STATE_C2:
+                    continue
+                samples.seek(position * 4)
+                mine, theirs = samples.read(RAW_SECTOR), next(track.iter_raw(lba, lba + 1))
+                if not track.is_audio:
+                    mine = dataerrors.unscramble(mine)
+                start = 0 if track.is_audio else 24 if mine[15] == 2 else 16
+                if mine == theirs and not any(mine[start : start + 2048]):
+                    continue
+                compared += 1
+                equal += mine == theirs
+                descriptor = descriptor and (lba != 16 or track.is_audio or mine == theirs)
+    except OSError as error:
+        raise PregapReadUnknown(f"the dump or the image cannot be read: {error}") from None
+    if not descriptor or compared - equal > max(1, compared // 50) or equal < LEAST_EQUAL:
+        raise DiscError(
+            f"only {equal} of {compared} sectors of track 1 compared with {dump.scram.name} are equal"
+            + ("" if descriptor else ", and the volume descriptor differs")
+            + ", so the dump is not known to be of the image's disc"
+        )
+    return equal, compared
 
 
 def _read(path: Path, position: int, size: int) -> bytes:
