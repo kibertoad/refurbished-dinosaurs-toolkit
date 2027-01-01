@@ -20,6 +20,7 @@ from .pipeline import (
     DifferentDisc,
     archive,
     check_against_manifest,
+    dpm_summary,
     fingerprint,
     load_manifest,
     manifest_ok,
@@ -93,7 +94,7 @@ def _parser() -> argparse.ArgumentParser:
         )
 
     def dpm_settings(sub: argparse.ArgumentParser) -> None:
-        sub.add_argument("--dpm-force", action="store_true", help="measure DPM even when the host CPU is busy")
+        sub.add_argument("--dpm-force", action="store_true", help="measure DPM at once even when the host CPU is busy, without waiting for it to be idle")
         sub.add_argument("--dpm-speed", type=int, default=Settings.speed, metavar="X", help="read speed of the DPM measurement, 1 to 16 (default 4)")
         sub.add_argument(
             "--dpm-resolution", type=int, default=Settings.resolution, metavar="SECTORS", help="sectors between DPM entries (default 50)"
@@ -449,6 +450,8 @@ def _report(manifest: dict) -> int:  # type: ignore[type-arg]
     _report_redump(manifest["redump"])
     _report_data_errors(manifest["source"].get("dataErrors"))
     _report_subchannel(manifest["source"].get("subchannel"))
+    if (dpm := dpm_summary(manifest["source"].get("dpm"))) is not None:
+        print(f"dpm: {dpm}")
     return EXIT_OK if manifest_ok(manifest) else EXIT_MISMATCH
 
 

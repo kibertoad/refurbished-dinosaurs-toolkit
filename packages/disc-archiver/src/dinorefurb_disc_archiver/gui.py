@@ -18,9 +18,10 @@ from tkinter import filedialog, messagebox, scrolledtext, ttk
 
 from . import backends, drives, redump, redumper, tools
 from .disc import DiscError
+from .dpmmeasure import Settings
 from .formats import FORMATS
 from .notice import NOTICE
-from .pipeline import MANIFEST_NAME, archive, manifest_ok
+from .pipeline import MANIFEST_NAME, archive, dpm_summary, manifest_ok
 from .profile import BUILTIN_PROFILES, RECOMMENDED, REFERENCE, REFERENCE_FORMATS, Profile, load_profile, recommended_formats
 
 ACCEPT_TEXT = "I own this disc, and I will keep the copy to myself and never share it or anything taken from it."
@@ -170,6 +171,13 @@ class ArchiverWindow:
         self.image = tk.StringVar()
         ttk.Entry(box, textvariable=self.image).grid(row=2, column=1, sticky="ew", padx=4)
         ttk.Button(box, text="Browse...", command=self._browse_image).grid(row=2, column=2)
+        self.force_dpm = tk.BooleanVar(value=False)
+        self.force_dpm_button = ttk.Checkbutton(
+            box,
+            text="Measure sector positions (DPM, for some copy protections) even when the computer is busy",
+            variable=self.force_dpm,
+        )
+        self.force_dpm_button.grid(row=4, column=0, columnspan=3, sticky="w", pady=(4, 0))
         self._refresh_drives()
 
     def _profile(self, parent: ttk.Frame) -> None:
@@ -314,6 +322,7 @@ class ArchiverWindow:
         backend_id = self.backend_labels[self.backend.get()]
         description = AUTO_DESCRIPTION if backend_id == "auto" else backends.backend_by_id(backend_id).description
         self.backend_notes.configure(text=description if self.source_kind.get() == "drive" else "")
+        self.force_dpm_button.state(["!disabled"] if self.source_kind.get() == "drive" else ["disabled"])
         for choice in format_choices(profile, raw=self.raw_copy(), preset=self.preset):
             button = self.format_buttons[choice.id]
             button.configure(text=choice.label + (f" - {choice.reason}" if choice.reason else ""))
@@ -359,6 +368,7 @@ class ArchiverWindow:
             job["drive"] = self.drive.get().strip()
             job["backend"] = backend_id
             job["allow_download"] = False
+            job["dpm_settings"] = Settings(force_host_load=self.force_dpm.get())
             if needs_download(backend_id):
                 pin = redumper.load_pin()
                 declined = (
@@ -436,6 +446,8 @@ class ArchiverWindow:
             lines += [f"  {d}" for d in report["differences"]]
             if nearest := redump.candidates_summary(report):
                 lines.append(f"  {nearest}")
+        if (dpm := dpm_summary(manifest["source"].get("dpm"))) is not None:
+            lines.append(f"DPM: {dpm}")
         for line in lines:
             self._append(line)
         title = "Copy made" if manifest_ok(manifest) else "Copy made, with problems"

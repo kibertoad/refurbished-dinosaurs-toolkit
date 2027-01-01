@@ -142,6 +142,38 @@ class WindowTests(unittest.TestCase):
             finally:
                 window.close()
 
+    def test_the_dpm_box_forces_the_measurement_and_the_result_says_it_was_skipped(self) -> None:
+        with tempfile.TemporaryDirectory() as temp, mock.patch.object(gui, "needs_download", return_value=False):
+            root = tkinter.Tk()
+            try:
+                window = gui.ArchiverWindow(root)
+                window.accepted.set(True)
+                window.drive.set("E:")
+                window.output.set(str(Path(temp) / "out"))
+                for var in window.format_vars.values():
+                    var.set(True)
+                jobs = []
+                with mock.patch.object(window, "_work", side_effect=jobs.append):
+                    window.start()
+                    window.worker.join()  # type: ignore[union-attr]
+                    window.force_dpm.set(True)
+                    window.start()
+                    window.worker.join()  # type: ignore[union-attr]
+                self.assertEqual([job["dpm_settings"].force_host_load for job in jobs], [False, True])
+                manifest = {
+                    "outputs": [],
+                    "unavailable": [],
+                    "profile": {"checks": []},
+                    "source": {"dpm": {"trigger": "t", "status": "skipped", "reason": "host CPU averaged 75%"}},
+                }
+                with mock.patch.object(gui.messagebox, "showinfo") as done:
+                    window._finish("done", manifest)
+                self.assertIn("DPM: skipped, so the copy has no DPM data: host CPU averaged 75%", done.call_args.args[1])
+                window.source_kind.set("image")
+                self.assertIn("disabled", window.force_dpm_button.state())
+            finally:
+                window.close()
+
     def test_the_copy_starts_only_after_the_notice_is_accepted(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             sheet = SyntheticDisc(iso_image()).write_split(Path(temp) / "source")

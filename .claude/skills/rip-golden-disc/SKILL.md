@@ -90,6 +90,16 @@ After the rip the folder holds `rip-manifest.json`, `PERSONAL-ARCHIVE-ONLY.txt`,
 
 `bincue-split/` holds the cue sheet, one `.bin` per track, the `.sub` (the subchannel redumper read) and, when redumper's log says `lead-in contains non-zero data`, `<Name> (Track 0).bin`: the first track's pregap before sector 0 (raw sectors ending at LBA -1), which redumper's split writes as `archival/<name> (Track 0).bin`. Keep it with the image. A cue sheet has no place for those sectors, some protections check them (SafeDisc 2.80 reads 24 sectors between LBA -72 and -3), and rust-dos reads the file beside the cue sheet as that pregap. Redump's DATs never list it. For a rip made before the archiver kept it (4.15.0 and earlier), whose `archival/` holds redumper's copy, run `disc-archiver backfill-pregap --input "$GOLDEN_DISCS_ROOT/<Name (Year)>" --add --dry-run`, then the same with `--accept-personal-use` in place of `--dry-run`: it copies the file into `bincue-split/` under the copy's name, adds the fields a current rip writes to `rip-manifest.json` with a record of the change in `inPlaceUpdates`, and changes nothing else in the manifest. Then run the gate again. `disc-archiver backfill-pregap --input "$GOLDEN_DISCS_ROOT"` (without `--add`) lists every rip that still lacks the file (`missing` or `notInManifest`) and every one it refuses (`problem`, with the reason); look at a `problem` rip by hand. Don't `convert` into the disc folder for this: it rewrites `rip-manifest.json` as an image's, dropping what the rip recorded about the drive.
 
+### Check the DPM measurement
+
+A rip exits 0 even when it lost its DPM measurement, so read `source.dpm` in `rip-manifest.json` after every rip (the console log's `dpm:` line says the same). `null` means nothing called for one, and `measured` is done. When `status` is `skipped` because the CPU was busy, the copy lacks the data its protection checks. Before uploading, with the disc still in the drive and other heavy work on the computer finished:
+
+1. Run `"$DISC_ARCHIVER" dpm --drive <drive> --input "$GOLDEN_DISCS_ROOT/<Name (Year)>/archival/<Name>.cue"`. It writes `archival/<Name>.dpm.json` and exits 0 when the measurement was accepted. If it is skipped again, ask the user to free the computer, or to agree to `--dpm-force`.
+2. Run `"$DISC_ARCHIVER" convert --input "$GOLDEN_DISCS_ROOT/<Name (Year)>/archival/<Name>.cue" --format bincue-split --name "<Name>" --output <an empty scratch folder> --accept-personal-use`, and copy only `bincue-split/<Name>.mds` from there into the disc folder's `bincue-split/`. Don't convert into the disc folder: that rewrites `rip-manifest.json`. Delete the scratch folder.
+3. Record both steps under `source.handFilled.dpm` in `rip-manifest.json`, and leave `source.dpm` as the rip wrote it.
+
+For `refused` or `unavailable`, or if the measurement above fails, tell the user the reason and ask before uploading a reference without DPM data.
+
 ### Check the rip for a CD-R
 
 redumper saves `archival/<Name>.atip` only when the drive returns an ATIP, so its presence is the second check. When the file is there:
@@ -156,4 +166,4 @@ Row columns: Folder, Edition (region, publisher/catalogue, track layout), Redump
 
 ## 8. Report
 
-Short: folder name and where it came from, whether the disc is pressed or a CD-R/RW (and for a CD-R, that it stayed local and why), drive used, Redump status, what went up (counts and total size), whether bincue-split was held back and why, anything recorded by hand, and the README change. Mention the console log path.
+Short: folder name and where it came from, whether the disc is pressed or a CD-R/RW (and for a CD-R, that it stayed local and why), drive used, Redump status, the DPM status when a measurement was called for, what went up (counts and total size), whether bincue-split was held back and why, anything recorded by hand, and the README change. Mention the console log path.

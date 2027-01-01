@@ -1651,8 +1651,16 @@ def open_dpm_drive(drive: str) -> tuple[dpmmeasure.CheckedDrive, Clock]:
     return scsi.open_drive(drive), time.perf_counter_ns
 
 
+# CPU use, in percent, from which a host counts as too busy to time reads. A preflight heuristic:
+# the calibration and the quality checks judge the measurement itself.
+DPM_LOAD_LIMIT = 50
+DPM_LOAD_SECONDS = 5
+# Samples taken of a busy host before giving up on it: five minutes of them.
+DPM_LOAD_SAMPLES = 60
+
+
 def _dpm_host_load(handle: dpmmeasure.CheckedDrive) -> float | None:
-    """Sample average system CPU use for five seconds on a physical Windows drive."""
+    """Average system CPU use over ``DPM_LOAD_SECONDS``, or None when it cannot be sampled."""
     import ctypes
     from ctypes import wintypes
 
@@ -1666,7 +1674,7 @@ def _dpm_host_load(handle: dpmmeasure.CheckedDrive) -> float | None:
     samples = []
     for sample in range(2):
         if sample:
-            time.sleep(5)
+            time.sleep(DPM_LOAD_SECONDS)
         counters = [wintypes.FILETIME() for _ in range(3)]
         if not get_times(*(ctypes.byref(counter) for counter in counters)):
             return None
@@ -1676,16 +1684,61 @@ def _dpm_host_load(handle: dpmmeasure.CheckedDrive) -> float | None:
     return 100 * (total - idle) / total if total > 0 else None
 
 
-def _dpm_busy_reason(handle: dpmmeasure.CheckedDrive, settings: dpmmeasure.Settings, log: Log) -> str | None:
+def _dpm_load_gate(
+    handle: dpmmeasure.CheckedDrive, settings: dpmmeasure.Settings, log: Log, always: bool = False
+) -> tuple[dict[str, object] | None, str | None]:
+    """Wait for the host CPU to be idle enough to time reads.
+
+    Returns the record's ``hostLoad`` (None when the load could not be sampled) and, when the
+    measurement is to be skipped, the reason. A busy host is sampled again up to
+    ``DPM_LOAD_SAMPLES`` times, since the load a dump leaves behind (a virus scan of its files)
+    passes. If it stays busy, the measurement is skipped, or goes ahead when ``always`` is set.
+    ``settings.force_host_load`` goes ahead after the first sample.
+    """
     load = _dpm_host_load(handle)
-    if load is None or load < 50:
-        return None
-    reason = f"host CPU averaged {load:.0f}% over 5 seconds (limit 50%)"
+    samples = 1
+    if load is not None and load >= DPM_LOAD_LIMIT and not settings.force_host_load:
+        log(
+            f"DPM: host CPU averaged {load:.0f}% over {DPM_LOAD_SECONDS} seconds (limit {DPM_LOAD_LIMIT}%). "
+            f"Waiting up to {DPM_LOAD_SAMPLES * DPM_LOAD_SECONDS // 60} minutes for the computer to be idle."
+        )
+        while load is not None and load >= DPM_LOAD_LIMIT and samples < DPM_LOAD_SAMPLES:
+            load = _dpm_host_load(handle)
+            samples += 1
+    if load is None:
+        return None, None
+    record: dict[str, object] = {"averagePercent": round(load, 1), "limitPercent": DPM_LOAD_LIMIT, "samples": samples}
+    if load < DPM_LOAD_LIMIT:
+        return record, None
+    busy = f"host CPU averaged {load:.0f}% over {DPM_LOAD_SECONDS} seconds (limit {DPM_LOAD_LIMIT}%)"
     if settings.force_host_load:
-        log(f"DPM: {reason}. Continuing because --dpm-force was given.")
+        log(f"DPM: {busy}. Continuing because the measurement was forced.")
+        return record, None
+    busy += f" and stayed at or above the limit for {samples} samples"
+    if always:
+        log(f"DPM: {busy}. Continuing because --dpm always was given.")
+        return record, None
+    log(
+        f"DPM: skipped because {busy}. Run disc-archiver dpm on the dump when the computer is idle, or force the "
+        "measurement with --dpm-force (in the window, the box under the drive)."
+    )
+    return record, busy
+
+
+def dpm_summary(record: Mapping[str, object] | None) -> str | None:
+    """One line on the outcome of a manifest's ``source.dpm``, or None when nothing called for a
+    measurement."""
+    if record is None:
         return None
-    log(f"DPM: skipped because {reason}. Wait for the computer to be idle or use --dpm-force.")
-    return reason
+    status = record["status"]
+    if status == "fromSource":
+        return "taken from the source"
+    if status == "notInSource":
+        kept = record.get("measurement")
+        return f"not in the source ({dpm_summary(kept)})" if isinstance(kept, Mapping) else "not in the source"
+    if status == "measured":
+        return "measured"
+    return f"{status}, so the copy has no DPM data: {record['reason']}"
 
 
 def measure_dpm(
@@ -1704,8 +1757,9 @@ def measure_dpm(
     its ``trigger`` and ``status``. ``measured``: the data was accepted, set on ``disc`` and kept
     in ``<name>.dpm.json`` beside the ``dump`` with the record (see ``dpmmeasure.measure`` for its
     fields). ``refused``: the checks rejected it, and the file keeps the record and its reason.
-    ``unavailable``: it could not run here. ``skipped``: ``never`` or high host CPU use kept it from
-    running. The copy goes on in every case.
+    ``unavailable``: it could not run here. ``skipped``: ``never``, or with ``auto`` a host CPU that
+    stayed busy, kept it from running. ``hostLoad`` is the CPU use sampled before it, where it was
+    sampled. The copy goes on in every case.
     """
     reason = trigger(analysis)
     if mode == "never" or (mode == "auto" and reason is None):
@@ -1729,14 +1783,14 @@ def measure_dpm(
         log(f"DPM: not measured: {error}")
         return {"trigger": cause, "status": "unavailable", "reason": str(error)}
     try:
-        busy = _dpm_busy_reason(handle, settings, log)
+        load, busy = _dpm_load_gate(handle, settings, log, always=mode == "always")
         if busy:
-            return {"trigger": cause, "status": "skipped", "reason": busy}
+            return {"trigger": cause, "status": "skipped", "reason": busy, "hostLoad": load}
         result = _time_reads(handle, clock, track, cause, settings, log)
     finally:
         _close(handle)
     path = sidecar_path(dump)
-    record = {"trigger": cause, **result.record, "file": path.relative_to(output).as_posix()}
+    record = {"trigger": cause, **result.record, "hostLoad": load, "file": path.relative_to(output).as_posix()}
     _keep_measurement(path, result, record, log)
     if result.dpm is not None:
         disc.dpm = result.dpm
@@ -1928,15 +1982,16 @@ def measure_dpm_separately(
     handle, clock = open_dpm_drive(drive)
     try:
         check = check_same_disc(handle, disc, log)
-        busy = _dpm_busy_reason(handle, settings, log)
+        load, busy = _dpm_load_gate(handle, settings, log)
         if busy:
-            return {"trigger": SEPARATE_TRIGGER, "status": "skipped", "reason": busy, "file": None}
+            return {"trigger": SEPARATE_TRIGGER, "status": "skipped", "reason": busy, "hostLoad": load, "file": None}
         result = _time_reads(handle, clock, track, SEPARATE_TRIGGER, settings, log)
     finally:
         _close(handle)
     record = {
         "trigger": SEPARATE_TRIGGER,
         **result.record,
+        "hostLoad": load,
         "file": path.name,
         "separate": {"archiver": package_version(), "sameDisc": check},
     }
