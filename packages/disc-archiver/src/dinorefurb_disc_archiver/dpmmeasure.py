@@ -174,6 +174,27 @@ class Result:
     details: dict[str, object] = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class _Rejection:
+    """Why a sweep was not used: what went wrong, and the measurements that show it, if any."""
+
+    problem: str
+    measured: str = ""
+
+    def __str__(self) -> str:
+        return f"{self.problem} ({self.measured})" if self.measured else self.problem
+
+
+def _joined(rejections: Sequence[_Rejection]) -> str:
+    """Each problem once, with the measurements of every attempt that met it."""
+    measured: dict[str, list[str]] = {}
+    for rejection in rejections:
+        found = measured.setdefault(rejection.problem, [])
+        if rejection.measured and rejection.measured not in found:
+            found.append(rejection.measured)
+    return "; ".join(str(_Rejection(problem, "; ".join(found))) for problem, found in measured.items())
+
+
 class _Refused(Exception):
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
@@ -274,7 +295,7 @@ class _Measurement:
 
     # Calibration
 
-    def _sweep(self, lba: int) -> tuple[tuple[float, float, float] | str, list[int]]:
+    def _sweep(self, lba: int) -> tuple[tuple[float, float, float] | _Rejection, list[int]]:
         """The period, sector time and shortest time one sweep gives, or why it gave none, with
         the read times it took."""
         read: list[int] = []
@@ -282,37 +303,42 @@ class _Measurement:
             try:
                 elapsed = self._timed(lba, lba + d)
             except DriveError as error:
-                return f"a read failed ({error})", read
+                return _Rejection("a read failed", str(error)), read
             if elapsed is None:
-                return "the drive answered from its cache", read
+                return _Rejection("the drive answered from its cache"), read
             read.append(elapsed)
         return self._fit_sweep([float(t) for t in read]), read
 
-    def _fit_sweep(self, times: list[float]) -> tuple[float, float, float] | str:
+    def _fit_sweep(self, times: list[float]) -> tuple[float, float, float] | _Rejection:
         """The period, sector time and shortest time of a sweep's read times, or why they give none."""
         # Reads off the disc wait up to a turn, at least 6 sectors at the requested speed. Times
         # that stay within 2 sectors of each other never waited for the disc.
         if max(times) - min(times) < 2 * 1e9 / (75 * self.settings.speed):
-            return (
+            return _Rejection(
                 "the read times stay flat instead of following the turning disc, as when the drive answers from its cache"
             )
         steps = [b - a for a, b in zip(times, times[1:], strict=False)]
         rises = [s for s in steps if s > 0]
         if not rises:
-            return "the read times never grew, as when the drive answers from its cache"
+            return _Rejection("the read times never grew, as when the drive answers from its cache")
         sector_time = _median(rises)
         wraps = [i for i, s in enumerate(steps) if s < 0]
         periods = [sector_time - steps[i] for i in wraps]
         if len(periods) < 2:
-            return (
+            return _Rejection(
                 f"the read times wrapped {len(periods)} times over {self.settings.sweep} sectors, "
                 "as when the drive answers from its cache"
             )
         period = _median(periods)
         # A late answer adds a whole turn; such steps are left out, and too many of them refuse.
         kept = [i for i, p in zip(wraps, periods, strict=True) if abs(p - period) <= 0.1 * period]
-        if len(kept) < max(2, math.ceil(0.6 * len(wraps))):
-            return "the drops of the read times disagree on the rotation period"
+        needed = max(2, math.ceil(0.6 * len(wraps)))
+        if len(kept) < needed:
+            return _Rejection(
+                "the drops of the read times disagree on the rotation period",
+                f"{len(kept)} of {len(periods)} estimates within 10% of the {period / 1e6:.2f} ms median, "
+                f"{needed} needed, range {min(periods) / 1e6:.2f} to {max(periods) / 1e6:.2f} ms",
+            )
         period = _median([sector_time - steps[i] for i in kept])
         per_turn = period / sector_time
         # Where the drops come is no check: a read completes when its sector passes the head, so
@@ -321,30 +347,30 @@ class _Measurement:
         # turn either way. The fit below counts those whole turns and checks every read time.
         low, high = SECTORS_PER_TURN_RANGE
         if not low <= per_turn <= high:
-            return f"the times give {per_turn:.1f} sectors per turn, outside a CD's {low:.0f} to {high:.0f}"
+            return _Rejection(f"the times give {per_turn:.1f} sectors per turn, outside a CD's {low:.0f} to {high:.0f}")
         # The medians place each read on its turn; a least-squares fit of every time to
         # t = c + d * sector_time + turns * period then uses all of them, not only the steps.
         turns = [round((t - times[0] - (d - 1) * sector_time) / period) for d, t in enumerate(times, start=1)]
         fitted = _fit([(float(d), float(k), t) for d, (k, t) in enumerate(zip(turns, times, strict=True), start=1)])
         if fitted is None:
-            return "the read times do not fit a turning disc"
+            return _Rejection("the read times do not fit a turning disc")
         fitted_sector, fitted_period, residual = fitted
         if residual > 0.05 * fitted_period or abs(fitted_period - period) > 0.05 * period:
-            return "the read times do not fit a turning disc"
+            return _Rejection("the read times do not fit a turning disc")
         return fitted_period, fitted_sector, min(times)
 
     def _calibrate(self, lba: int) -> Calibration:
-        reasons = []
+        reasons: list[_Rejection] = []
         for attempt in range(CALIBRATION_ATTEMPTS):
             at = min(lba + attempt * self.settings.sweep * 2, self.end - self.settings.sweep - 1)
             self.calibration_attempts += 1
             first, first_times = self._sweep(at)
-            if isinstance(first, str):
+            if isinstance(first, _Rejection):
                 self._reject(at, first, first_times)
                 reasons.append(first)
                 continue
             second, second_times = self._sweep(at)
-            if isinstance(second, str):
+            if isinstance(second, _Rejection):
                 # The first sweep goes unused too, so it is kept with the reason.
                 self._reject(at, second, first_times)
                 self._reject(at, second, second_times)
@@ -352,7 +378,7 @@ class _Measurement:
                 continue
             (p1, s1, m1), (p2, s2, m2) = first, second
             if abs(p1 - p2) > CALIBRATION_AGREEMENT * p1 or abs(s1 - s2) > CALIBRATION_AGREEMENT * s1:
-                reason = f"two sweeps disagree: periods {p1 / 1e6:.2f} and {p2 / 1e6:.2f} ms"
+                reason = _Rejection("two sweeps disagree", f"periods {p1 / 1e6:.2f} and {p2 / 1e6:.2f} ms")
                 self._reject(at, reason, first_times)
                 self._reject(at, reason, second_times)
                 reasons.append(reason)
@@ -361,10 +387,10 @@ class _Measurement:
             self.cache_floor = floor if not self.cache_floor else min(self.cache_floor, floor)
             # A sweep times the turns around its middle.
             return Calibration(at + self.settings.sweep // 2, (p1 + p2) / 2, (s1 + s2) / 2)
-        raise _Refused(f"the rotation could not be calibrated at sector {lba}: {'; '.join(dict.fromkeys(reasons))}")
+        raise _Refused(f"the rotation could not be calibrated at sector {lba}: {_joined(reasons)}")
 
-    def _reject(self, lba: int, reason: str, times: list[int]) -> None:
-        self.rejected_sweeps.append({"lba": lba, "reason": reason, "timesNs": times})
+    def _reject(self, lba: int, reason: _Rejection, times: list[int]) -> None:
+        self.rejected_sweeps.append({"lba": lba, "reason": str(reason), "timesNs": times})
 
     def _period(self, lba: int) -> Calibration:
         """The calibration at ``lba``, interpolated between the two around it.

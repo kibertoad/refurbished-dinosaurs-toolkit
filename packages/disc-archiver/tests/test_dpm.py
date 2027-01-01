@@ -318,6 +318,41 @@ def steps(found: Dpm) -> list[int]:
 
 
 class MeasurementTests(unittest.TestCase):
+    def test_inconsistent_calibration_reports_estimate_agreement_and_range(self) -> None:
+        drive = FakeDrive(FakeDisc())
+        measurement = dpmmeasure._Measurement(drive, drive.clock, 0, 1000, Settings(), silent_log)
+        times = [value * 1e6 for value in (60, 70, 80, 50, 60, 70, 20)]
+
+        self.assertEqual(
+            str(measurement._fit_sweep(times)),
+            "the drops of the read times disagree on the rotation period "
+            "(0 of 2 estimates within 10% of the 50.00 ms median, 2 needed, range 40.00 to 60.00 ms)",
+        )
+
+    def test_a_refused_calibration_names_each_problem_once_with_every_measurement(self) -> None:
+        drive = FakeDrive(FakeDisc())
+        measurement = dpmmeasure._Measurement(drive, drive.clock, 0, 1000, Settings(), silent_log)
+        problem = "the drops of the read times disagree on the rotation period"
+        sweeps = [
+            (dpmmeasure._Rejection(problem, "0 of 2 estimates"), [1]),
+            (dpmmeasure._Rejection("the drive answered from its cache"), [2]),
+            (dpmmeasure._Rejection(problem, "1 of 3 estimates"), [3]),
+        ]
+
+        with mock.patch.object(measurement, "_sweep", side_effect=sweeps):
+            with self.assertRaises(dpmmeasure._Refused) as refused:
+                measurement._calibrate(0)
+
+        self.assertEqual(
+            refused.exception.reason,
+            f"the rotation could not be calibrated at sector 0: {problem} "
+            "(0 of 2 estimates; 1 of 3 estimates); the drive answered from its cache",
+        )
+        self.assertEqual(
+            [sweep["reason"] for sweep in measurement.rejected_sweeps],
+            [f"{problem} (0 of 2 estimates)", "the drive answered from its cache", f"{problem} (1 of 3 estimates)"],
+        )
+
     def test_calibration_reports_each_location_before_the_first_pass(self) -> None:
         drive = FakeDrive(FakeDisc())
         messages: list[str] = []
