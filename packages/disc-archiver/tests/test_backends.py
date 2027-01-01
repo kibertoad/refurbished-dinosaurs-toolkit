@@ -236,6 +236,12 @@ class ProgramBackendTests(unittest.TestCase):
                 "subchannel": None,
                 "subchannelRefine": None,
                 "firstTrackPregap": None,
+                # The stand-in writes no dump files that say what the drive found there.
+                "firstTrackPregapRead": {
+                    "status": "unknown",
+                    "reason": "Game.state and Game.scram are not beside the dump",
+                    "safeDisc": None,
+                },
                 "qSeek": None,
             },
         )

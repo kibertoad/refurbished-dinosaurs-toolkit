@@ -20,6 +20,8 @@ from dinorefurb_disc_archiver.notice import NOTICE_FILENAME
 from dinorefurb_disc_archiver.pipeline import MANIFEST_NAME, archive
 from dinorefurb_disc_archiver.profile import BUILTIN_PROFILES
 
+# Built once: an ISO holds the time it was made, so two of them differ when the clock ticks between.
+ISO = iso_image()
 SECTORS = 72
 LEAD = bytes((i * 5 + 1) % 253 for i in range(SECTORS * 2352))
 LEAD_IN = f"warning: lead-in contains non-zero data (session: 1, sectors: {SECTORS}/{SECTORS})"
@@ -39,7 +41,7 @@ def stand_in_rip(
     version writes it."""
 
     def rip(backend: backends.Backend, drive: str, directory: Path, name: str, log: object, extra: object) -> backends.Dump:
-        sheet = (disc or SyntheticDisc(iso_image())).write_split(directory, name)
+        sheet = (disc or SyntheticDisc(ISO)).write_split(directory, name)
         if lead is not None:
             (directory / f"{name}{suffix}").write_bytes(lead)
         (directory / f"{name}.log").write_text(redumper_log(write_offset=0, extra_lines=log_lines), encoding="utf-8")
@@ -55,9 +57,19 @@ def stand_in_rip(
         )
 
 
+def without_read(manifest: dict) -> dict:  # type: ignore[type-arg]
+    """``manifest`` without what the drive found in the pregap, which ``backfill-pregap-read`` adds
+    (see test_pregapread)."""
+    old = copy.deepcopy(manifest)
+    old["source"].pop("firstTrackPregapRead", None)
+    for output in old["outputs"]:
+        output.pop("firstTrackPregapRead", None)
+    return old
+
+
 def older(manifest: dict) -> dict:  # type: ignore[type-arg]
     """``manifest`` as an archiver before 4.16.0 wrote it: no trace of the pregap file."""
-    old = copy.deepcopy(manifest)
+    old = without_read(manifest)
     split = next(o for o in old["outputs"] if o["format"] == "bincue-split")
     split["files"] = [f for f in split["files"] if f["path"] != COPY]
     split["notes"] = [n for n in split["notes"] if not n.startswith("Game (Track 0).bin holds")]
@@ -81,13 +93,13 @@ class BackfillTests(unittest.TestCase):
         self.dir = Path(self._temp.name)
         # A DAT listing the copy's cue sheet and tracks, as Redump does: written from the same
         # synthetic disc the stand-in dumps.
-        listed = SyntheticDisc(iso_image()).write_split(self.dir / "listed", "Game")
+        listed = SyntheticDisc(ISO).write_split(self.dir / "listed", "Game")
         roms = [rom_xml(listed)] + [rom_xml(p) for p in sorted(listed.parent.glob("Game (Track *).bin"))]
         self.dat = self.dir / "redump.dat"
         self.dat.write_text(dat_xml({"Game": roms}), encoding="utf-8")
         self.root = self.dir / "rips"
         self.rip = self.root / "Game (1999)"
-        self.current = stand_in_rip(self.rip, self.dat)
+        self.current = without_read(stand_in_rip(self.rip, self.dat))
         self.current_text = json.dumps(self.current, indent=2) + "\n"
         self.make_older()
 
@@ -327,7 +339,7 @@ class BackfillTests(unittest.TestCase):
 
     def test_a_copy_of_ten_tracks_gets_the_two_digit_name(self) -> None:
         other = self.root / "Long (1997)"
-        disc = SyntheticDisc(iso_image(), audio_lengths=[20] * 9, pregap=10)
+        disc = SyntheticDisc(ISO, audio_lengths=[20] * 9, pregap=10)
         current = stand_in_rip(other, None, disc=disc, suffix=" (Track 00).bin")
         self.assertEqual(current["outputs"][0]["firstTrackPregap"]["file"], "bincue-split/Game (Track 00).bin")
         (other / "bincue-split" / "Game (Track 00).bin").unlink()

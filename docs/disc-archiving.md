@@ -120,10 +120,10 @@ checked, and the same on every machine it is kept on.
 
    | Keep | Why |
    |---|---|
-   | `archival/` (redumper's `.scram`, `.subcode`, `.toc`, `.log` and the split dump) | The master. It holds the lead-in, lead-out, subchannel and protection data no other format keeps, and the split dump can be rebuilt from it. Compress it with 7-Zip or zstd for storage. |
+   | `archival/` (redumper's `.scram`, `.state`, `.subcode`, `.toc`, `.log` and the split dump) | The master. It holds the lead-in, lead-out, subchannel and protection data no other format keeps, and the split dump can be rebuilt from it. Compress it with 7-Zip or zstd for storage. |
    | `archival/<name>.dpm.json`, `bincue-split/<name>.mds` | For a disc whose protection times reads (SecuROM 4.8 and later, StarForce), the DPM measurement, and the descriptor that opens the split copy with it in rust-dos or CDEmu. See [Data positions (DPM)](../packages/disc-archiver/README.md#data-positions-dpm). |
    | `archival/<name>.qseek.json` | For a disc whose subchannel has zones of Q frames that give other sectors' addresses, the read times there and in a control window, which an emulator needs to model a drive's hunting. See [Q timing](../packages/disc-archiver/README.md#q-timing). |
-   | `bincue-split/` | The Redump layout, the form disc databases list and most tools read, with `<name>.sub`, the subchannel redumper read, beside the cue sheet. See [Subchannel](../packages/disc-archiver/README.md#subchannel). |
+   | `bincue-split/` | The Redump layout, the form disc databases list and most tools read, with `<name>.sub`, the subchannel redumper read, beside the cue sheet. See [Subchannel](../packages/disc-archiver/README.md#subchannel). `<name>.pregap.json` says what the drive found before sector 0. See [the first track's pregap record](pregap-record.md). |
    | `rip-manifest.json` | The content hashes every other copy is checked against. |
 
    The archiver's `chd` is a good compact copy for emulators but not a master: chdman makes it

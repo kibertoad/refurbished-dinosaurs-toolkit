@@ -9,7 +9,7 @@ import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
-from . import backends, backfill, drives, qseek, redump, redumper, tools
+from . import backends, backfill, backfillread, drives, pregapread, qseek, redump, redumper, tools
 from .disc import DiscError
 from .dpmmeasure import Settings
 from .formats import FORMAT_IDS, FORMATS
@@ -44,7 +44,7 @@ accepted; {EXIT_MISMATCH} a profile check failed, a written format differs from 
 checked copy is not identified as its manifest's disc, --dat found the copy mismatched with
 the DAT's game, a rip's data errors remain in a file, in too many sectors to read again, or
 where the file system could not say, dpm or qseek found another disc in the drive than the
-dump's, or backfill-pregap found a rip it has to add the first track's pregap file to or refuses.
+dump's, or backfill-pregap or backfill-pregap-read found a rip it has to add to or refuses.
 
 Copies are for your own archive and your own restoration runtime only. Never share them.
 Run "disc-archiver notice" to read the full notice."""
@@ -55,7 +55,7 @@ def _log(line: str) -> None:
 
 
 def _log_pregap_against_manifest(compared: dict[str, object] | None, copy: str) -> None:
-    """Say when the copy's first track's pregap file differs from the manifest's or is not there.
+    """Say when the copy's first track's pregap file or record differs from the manifest's or is not there.
 
     The exit code leaves the file out, as ``identified`` does, since another drive's copy of the
     disc may read that area differently. A copy moved between machines should still hold the
@@ -269,7 +269,60 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="confirm you own the discs and will never share the copies (required by --add)",
     )
+    found = commands.add_parser(
+        "backfill-pregap-read",
+        help="find rips that do not say what the drive found in the first track's pregap, and add it in place from redumper's files",
+        description="Report, for each rip, what the drive found in the first track's pregap (LBA -150 to -1) as redumper's "
+        "files in archival/ say, and whether the bincue-split copy holds that as <name>.pregap.json. With --add, write the file "
+        "beside the copy's cue sheet and record it in rip-manifest.json as a rip by this version does, changing nothing else "
+        "there. The disc is not needed. Reads only, without --add.",
+    )
+    found.add_argument(
+        "--input", required=True, type=Path, help="a rip folder (holding rip-manifest.json), or a folder of rip folders"
+    )
+    found.add_argument("--add", action="store_true", help="write the file into each rip that lacks it and record it in the manifest")
+    found.add_argument("--dry-run", action="store_true", help="with --add: check everything and say what would change, writing nothing")
+    found.add_argument(
+        "--accept-personal-use",
+        action="store_true",
+        help="confirm you own the discs and will never share the copies (required by --add)",
+    )
     return parser
+
+
+def _backfill_read(arguments: argparse.Namespace) -> int:
+    if arguments.dry_run and not arguments.add:
+        print("error: --dry-run goes with --add; without --add the command only reads", file=sys.stderr)
+        return EXIT_USAGE
+    if arguments.add and not arguments.dry_run and not _require_acceptance(arguments):
+        return EXIT_USAGE
+    single = (arguments.input / backfill.MANIFEST_NAME).is_file()
+    # Nothing can be added to a rip whose files do not say it, so "unknown" is settled.
+    settled = ("complete", "unknown") if single else ("complete", "unknown", "notReference")
+    entries: list[dict[str, object]] = []
+    unsettled = False
+    for folder in backfill.rip_folders(arguments.input):
+        finding = backfillread.inspect(folder)
+        if finding.reason is not None:
+            _log(f"{folder.name}: {finding.status}: {finding.reason}")
+        if finding.evidence is not None:
+            _log(f"{folder.name}: the manifest's source is an image: {finding.evidence}")
+        if finding.safedisc is not None:
+            _log(f"{folder.name}: {finding.safedisc}")
+        if not arguments.add or finding.status not in backfillread.ADDABLE:
+            entries.append({**finding.as_json(), "result": "unchanged"})
+            unsettled = unsettled or finding.status not in settled
+            continue
+        try:
+            added = backfillread.add(folder, _log, dry_run=arguments.dry_run)
+        except (DiscError, OSError) as error:
+            _log(f"error: {error}")
+            entries.append({**finding.as_json(), "result": "refused", "refusal": str(error)})
+            unsettled = True
+            continue
+        entries.append({**added.as_json(), "result": "wouldAdd" if arguments.dry_run else "added"})
+    print(json.dumps({"rips": entries}, indent=2))
+    return EXIT_MISMATCH if unsettled else EXIT_OK
 
 
 def _backfill(arguments: argparse.Namespace) -> int:
@@ -477,6 +530,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _qseek(arguments)
         if arguments.command == "backfill-pregap":
             return _backfill(arguments)
+        if arguments.command == "backfill-pregap-read":
+            return _backfill_read(arguments)
         if arguments.command == "install-redumper":
             found = tools.find_tool("redumper")
             if found and not arguments.force:
@@ -502,6 +557,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "redump": redump_report,
                     "subchannel": disc.subchannel_report,
                     "firstTrackPregap": disc.first_track_pregap.record() if disc.first_track_pregap else None,
+                    "firstTrackPregapRead": pregapread.source_record(disc.pregap_read, disc.pregap_read_problem, None),
                 }
                 if manifest is not None:
                     # Only a cue sheet has the first track's pregap file beside it (see ``pregap``).
@@ -514,6 +570,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     _log(f"redump: {nearest}")
             if manifest is not None:
                 _log_pregap_against_manifest(result["manifest"]["firstTrackPregap"], arguments.input.name)  # type: ignore[index]
+                _log_pregap_against_manifest(result["manifest"]["firstTrackPregapRead"], arguments.input.name)  # type: ignore[index]
             failed = not all(c.matched for c in checks) or (redump_report is not None and redump_report["status"] == "mismatched")
             identified = manifest is None or result["manifest"]["identified"]  # type: ignore[index]
             return EXIT_MISMATCH if failed or not identified else EXIT_OK

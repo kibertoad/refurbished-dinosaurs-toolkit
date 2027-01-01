@@ -25,7 +25,7 @@ from pathlib import Path
 
 import xxhash
 
-from . import cdda, ccd, dataerrors, dpmmeasure, isofs, mds, nrg, pregap, qseek, redump, subchannel, tools
+from . import cdda, ccd, dataerrors, dpmmeasure, isofs, mds, nrg, pregap, pregapread, qseek, redump, subchannel, tools
 from .cue import read_cue, read_cue_metadata, read_iso
 from .disc import (
     RAW_SECTOR,
@@ -100,7 +100,8 @@ def open_source(
     takes the subchannel file beside it, redumper's ``<name>.subcode`` or a deinterleaved
     ``<name>.sub`` (see :func:`attach_subchannel`), among the suffixes in ``subchannel_suffixes``,
     and, with ``pregap_file``, the first track's pregap before sector 0 from ``<name> (Track 0).bin``
-    beside it (see ``pregap.find``), unless that file is among ``pregap_ignore``.
+    beside it (see ``pregap.find``), unless that file is among ``pregap_ignore``, and what the
+    drive found in that pregap (see :func:`attach_pregap_read`).
     """
     suffix = path.suffix.lower()
     if suffix == ".cue":
@@ -111,6 +112,7 @@ def open_source(
         attach_subchannel(disc, path, log, subchannel_suffixes)
         if pregap_file:
             disc.first_track_pregap = pregap.find(path, [t.source for t in disc.tracks], log, pregap_ignore)
+            attach_pregap_read(disc, path, log)
         yield disc
     elif suffix == ".iso":
         yield read_iso(path)
@@ -125,6 +127,21 @@ def open_source(
             yield read_cue(sheet)
     else:
         raise DiscError(f"{path.name}: open a {', '.join(SOURCE_SUFFIXES)} file")
+
+
+def attach_pregap_read(disc: Disc, sheet: Path, log: Log, *, dumped: bool = False) -> None:
+    """Give ``disc``, read from the cue sheet ``sheet``, what the drive found in the first track's
+    pregap: from the ``.pregap.json`` beside the sheet, else from redumper's files beside it when
+    its ``.state`` is there (see ``pregapread``). ``dumped`` says redumper wrote the sheet just
+    now: a ``.pregap.json`` beside it is then an earlier copy's and is not read, and missing files
+    are a problem to report."""
+    disc.pregap_read = None if dumped else pregapread.find(sheet, disc, log)
+    disc.pregap_read_problem = None
+    if disc.pregap_read is None and (dumped or sheet.with_suffix(".state").is_file()):
+        try:
+            disc.pregap_read = pregapread.from_dump(sheet, disc)
+        except pregapread.PregapReadUnknown as reason:
+            disc.pregap_read_problem = str(reason)
 
 
 def attach_subchannel(disc: Disc, sheet: Path, log: Log, suffixes: Collection[str] = tuple(subchannel.LAYOUTS)) -> None:
@@ -625,6 +642,7 @@ def verify_output(output: Output, disc: Disc, reference: dict, work: Path, log: 
             result.not_compared.append(f"the DPM data, which {format_by_id(kind).holder or f'the {kind} format'} does not hold")
     _verify_subchannel(output, disc, result)
     _verify_pregap(output, disc, result)
+    _verify_pregap_read(output, disc, result)
     return result
 
 
@@ -641,6 +659,20 @@ def _verify_pregap(output: Output, disc: Disc, result: Verification) -> None:
         result.differences.append(f"{written.name} is missing")
     elif pregap.PregapFile(written, written.stat().st_size).sha256() != source.sha256():
         result.differences.append(f"{written.name} differs from {source.path.name}")
+
+
+def _verify_pregap_read(output: Output, disc: Disc, result: Verification) -> None:
+    """Read the ``bincue-split`` copy's ``.pregap.json`` back and compare it with the source's record."""
+    if disc.pregap_read is None or output.pregap_read is None:
+        return
+    result.compared.append(pregapread.compared_item(output.pregap_read.name))
+    try:
+        written = pregapread.load(output.pregap_read)
+    except DiscError as error:
+        result.differences.append(f"{output.pregap_read.name}: {error}")
+        return
+    if written.content() != disc.pregap_read.content():
+        result.differences.append(f"{output.pregap_read.name} differs from what {disc.pregap_read.origin} says")
 
 
 def _verify_subchannel(output: Output, disc: Disc, result: Verification) -> None:
@@ -798,6 +830,7 @@ def derive(
                 **({"listing": output.listing} if identifier == "game-dir" else {}),
                 **({"subchannel": _subchannel_record(output, root)} if identifier in SUBCHANNEL_HOLDERS else {}),
                 **({"firstTrackPregap": _pregap_record(output, root)} if identifier == "bincue-split" else {}),
+                **({"firstTrackPregapRead": _pregap_read_record(output, disc, root)} if identifier == "bincue-split" else {}),
                 "verification": verification.as_json(),
             }
         )
@@ -822,6 +855,16 @@ def derive(
                 entry["notes"].append(
                     pregap.other_format_note(disc.first_track_pregap.path.name, disc.first_track_pregap.sectors, holder)
                 )
+    if disc.pregap_read is not None:
+        held = next((o for o in outputs if o["format"] == "bincue-split"), None)
+        holder = (
+            f"{held['firstTrackPregapRead']['file']} holds it."
+            if held is not None
+            else "No copy written here holds it; convert the source with --format bincue-split to make one that does."
+        )
+        for entry in outputs:
+            if entry["format"] != "bincue-split":
+                entry["notes"].append(pregapread.other_format_note(holder))
     redump_report = None
     if dat is not None:
         redump_report = _redump(dat, root, outputs, unavailable, disc)
@@ -879,6 +922,14 @@ def _pregap_record(output: Output, root: Path) -> dict[str, object] | None:
     return {"file": path.relative_to(root).as_posix(), **{k: v for k, v in output.pregap.items() if k != "file"}}
 
 
+def _pregap_read_record(output: Output, disc: Disc, root: Path) -> dict[str, object] | None:
+    """The output's ``firstTrackPregapRead``: its ``.pregap.json`` and the record in it, or None
+    for a ``bincue-split`` copy of a source that does not say what the drive found."""
+    if output.pregap_read is None or disc.pregap_read is None:
+        return None
+    return {"file": output.pregap_read.relative_to(root).as_posix(), **disc.pregap_read.content()}
+
+
 def _dpm_holders(disc: Disc, wanted: list[str], name: str) -> str:
     """Which of the copies asked for hold the disc's DPM data, for the note of a copy that does not."""
     if len(disc.sessions) != 1:
@@ -900,13 +951,13 @@ def _redump(dat: redump.Dat, root: Path, outputs: list[dict], unavailable: list[
         reason = next((u["reason"] for u in unavailable if u["format"] == "bincue-split"), "it was not written")
         return redump.not_compared(dat, f"bincue-split, the layout Redump lists, could not be written: {reason}")
     # The descriptor written beside the cue sheet of a disc with DPM data, the subchannel file and
-    # the first track's pregap file are no track files.
+    # the first track's pregap file and record are no track files.
     lead = split.get("firstTrackPregap")
     companion = lead["file"] if lead else None
     sheet, *tracks = (
         f
         for f in split["files"]
-        if not str(f["path"]).lower().endswith((".mds", subchannel.SUB_SUFFIX)) and f["path"] != companion
+        if not str(f["path"]).lower().endswith((".mds", subchannel.SUB_SUFFIX, pregapread.SUFFIX)) and f["path"] != companion
     )
     report = redump.compare(dat, sheet, (root / sheet["path"]).read_bytes(), tracks, disc.track_kinds)
     held = next((f for f in split["files"] if f["path"] == companion), None)
@@ -1058,8 +1109,10 @@ def check_against_manifest(disc: Disc, found: dict, manifest: dict, *, pregap_he
 
     ``firstTrackPregap`` compares the first track's pregap file beside the copy's cue sheet with the
     one the manifest's ``bincue-split`` copy holds (see :func:`pregap_against_manifest`).
-    ``pregap_held`` is false when the copy is not a cue sheet, so has no place for such a file. It
-    does not decide ``identified``: the area before sector 0 is no part of the disc's fingerprint.
+    ``firstTrackPregapRead`` compares what the two say the drive found there (see
+    :func:`pregap_read_against_manifest`). ``pregap_held`` is false when the copy is not a cue
+    sheet, so has no place for such files. Neither decides ``identified``: the area before sector 0
+    is no part of the disc's fingerprint.
     """
     reference = manifest["disc"]
     differences: list[str] = []
@@ -1123,6 +1176,7 @@ def check_against_manifest(disc: Disc, found: dict, manifest: dict, *, pregap_he
         "data": data,
         "audio": audio,
         "firstTrackPregap": pregap_against_manifest(disc, manifest, pregap_held),
+        "firstTrackPregapRead": pregap_read_against_manifest(disc, manifest, pregap_held),
     }
 
 
@@ -1147,6 +1201,24 @@ def pregap_against_manifest(disc: Disc, manifest: dict, held: bool = True) -> di
         return {"status": "notInManifest", "file": mine.path.name}
     same = recorded.get("size") == mine.size and recorded.get("sha256") == mine.sha256()
     return {"status": "matched" if same else "differs", "file": mine.path.name, "manifestFile": recorded["path"]}
+
+
+def pregap_read_against_manifest(disc: Disc, manifest: dict, held: bool = True) -> dict[str, object] | None:  # type: ignore[type-arg]
+    """Compare what the copy says the drive found in the first track's pregap with the record of
+    the manifest's ``bincue-split`` copy. The result is as :func:`pregap_against_manifest` gives
+    it, with the ``file`` the copy's record was read from."""
+    recorded = None
+    for output in manifest.get("outputs") or []:
+        found = output.get("firstTrackPregapRead") if isinstance(output, dict) and output.get("format") == "bincue-split" else None
+        if isinstance(found, dict):
+            recorded = found
+    mine = disc.pregap_read
+    if mine is None:
+        return None if recorded is None else {"status": "missing" if held else "notHeld", "manifestFile": recorded.get("file")}
+    if recorded is None:
+        return {"status": "notInManifest", "file": mine.origin}
+    same = all(recorded.get(k) == v for k, v in mine.content().items())
+    return {"status": "matched" if same else "differs", "file": mine.origin, "manifestFile": recorded.get("file")}
 
 
 def archive(
@@ -1209,6 +1281,9 @@ def archive(
     none. A drive's dump takes it only from redumper, which writes it, and only when this run
     wrote it: redumper writes none when the drive reads nothing before sector 0, so a file it left
     unchanged is an earlier dump's.
+
+    ``source.firstTrackPregapRead`` is what the drive found in that pregap, sector by sector (see
+    ``pregapread.source_record``), and null when the source has nothing that says it.
 
     ``subchannel_retries``, for a drive copied with redumper, has redumper read again, up to that
     many times, the sectors whose subchannel Q failed its CRC (see
@@ -1355,6 +1430,7 @@ def archive(
             "subchannel": None,
             "subchannelRefine": refine,
             "firstTrackPregap": None,
+            "firstTrackPregapRead": None,
             "qSeek": None,
         }
     else:
@@ -1376,6 +1452,7 @@ def archive(
             "subchannel": None,
             "subchannelRefine": None,
             "firstTrackPregap": None,
+            "firstTrackPregapRead": None,
             "qSeek": None,
         }
     with (
@@ -1386,6 +1463,8 @@ def archive(
     ):
         if subchannel_from:
             merge_subchannel(disc, dump, subchannel_from, Path(merging), log)
+        if drive is not None and pregap_file:
+            attach_pregap_read(disc, dump, log, dumped=True)
         source["subchannel"] = disc.subchannel_report
         _log_subchannel(disc, log)
         if disc.first_track_pregap is not None:
@@ -1394,6 +1473,14 @@ def archive(
                 f"pregap: {disc.first_track_pregap.path.name} holds {disc.first_track_pregap.sectors} sectors of the first "
                 "track's pregap before sector 0; a bincue-split copy carries it."
             )
+        found = pregapread.source_record(disc.pregap_read, disc.pregap_read_problem, source["discAnalysis"])
+        source["firstTrackPregapRead"] = found
+        if disc.pregap_read is not None:
+            log(f"pregap: {disc.pregap_read.origin} says what the drive found before sector 0: {disc.pregap_read.describe()}.")
+        elif disc.pregap_read_problem is not None:
+            log(f"pregap: what the drive found before sector 0 is not known: {disc.pregap_read_problem}.")
+        if found is not None and found["safeDisc"] is not None:
+            log(f"pregap: {found['safeDisc']}")
         raw = all(t.storage != "cooked" for t in disc.tracks)
         wanted = list(resolve_formats(formats if formats is not None else [RECOMMENDED], profile, disc.layout, raw))
         if drive is not None:

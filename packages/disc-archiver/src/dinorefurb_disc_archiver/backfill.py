@@ -403,8 +403,9 @@ def _with_endings(old: str, new: str) -> str:
 
 def _insert(mapping: dict, key: str, value: object, after: tuple[str, ...]) -> dict:  # type: ignore[type-arg]
     """``mapping`` with ``key`` set to ``value`` after the last of the keys ``after`` it holds, or
-    at the end when it holds none. The order of the other keys is kept."""
-    present = [k for k in after if k in mapping]
+    at the end when it holds none. A value ``key`` already has is replaced. The order of the other
+    keys is kept."""
+    present = [k for k in after if k in mapping and k != key]
     if not present:
         return {**mapping, key: value}
     result = {}
