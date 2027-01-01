@@ -318,6 +318,17 @@ def steps(found: Dpm) -> list[int]:
 
 
 class MeasurementTests(unittest.TestCase):
+    def test_inconsistent_calibration_reports_estimate_agreement_and_range(self) -> None:
+        drive = FakeDrive(FakeDisc())
+        measurement = dpmmeasure._Measurement(drive, drive.clock, 0, 1000, Settings(), silent_log)
+        times = [value * 1e6 for value in (60, 70, 80, 50, 60, 70, 20)]
+
+        self.assertEqual(
+            measurement._fit_sweep(times),
+            "the drops of the read times disagree on the rotation period "
+            "(0 of 2 estimates within 10% of the 50.00 ms median, range 40.00 to 60.00 ms)",
+        )
+
     def test_calibration_reports_each_location_before_the_first_pass(self) -> None:
         drive = FakeDrive(FakeDisc())
         messages: list[str] = []

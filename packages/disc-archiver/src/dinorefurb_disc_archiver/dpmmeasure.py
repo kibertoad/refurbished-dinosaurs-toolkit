@@ -312,7 +312,11 @@ class _Measurement:
         # A late answer adds a whole turn; such steps are left out, and too many of them refuse.
         kept = [i for i, p in zip(wraps, periods, strict=True) if abs(p - period) <= 0.1 * period]
         if len(kept) < max(2, math.ceil(0.6 * len(wraps))):
-            return "the drops of the read times disagree on the rotation period"
+            return (
+                "the drops of the read times disagree on the rotation period "
+                f"({len(kept)} of {len(periods)} estimates within 10% of the {period / 1e6:.2f} ms "
+                f"median, range {min(periods) / 1e6:.2f} to {max(periods) / 1e6:.2f} ms)"
+            )
         period = _median([sector_time - steps[i] for i in kept])
         per_turn = period / sector_time
         # Where the drops come is no check: a read completes when its sector passes the head, so
