@@ -513,6 +513,31 @@ class MeasurementTests(unittest.TestCase):
         self.assertEqual(result.record["status"], "refused")
         self.assertIn("answers from its cache", result.record["reason"])
 
+    def test_stop_is_not_asked_once_the_reads_are_over(self) -> None:
+        # The drive reads at 8x when asked for 4x, so a completed measurement still logs a warning.
+        for drive, status in ((FakeDrive(FakeDisc()), "measured"), (LaterCache(FakeDisc()), "refused")):
+            with self.subTest(status=status):
+                events: list[str] = []
+                real_speed, real_pass = drive.set_speed, dpmmeasure._Measurement._pass
+
+                def cached_pass(self, points):  # type: ignore[no-untyped-def]
+                    self.drive.caching = True
+                    return real_pass(self, points)
+
+                def stop() -> None:
+                    events.append("stop")
+
+                with (
+                    mock.patch.object(drive, "set_speed", lambda rate: real_speed(rate * 2)),
+                    mock.patch.object(dpmmeasure._Measurement, "_pass", cached_pass),
+                ):
+                    result = measure(drive, drive.clock, 0, 30_000, Settings(), events.append, stop)
+                self.assertEqual((result.record["status"], result.interrupted), (status, False))
+                last = len(events) - 1 - events[::-1].index("stop")
+                closing = "DPM: warning: the drive read at" if status == "measured" else "DPM: refused: "
+                self.assertTrue(any(e.startswith(closing) for e in events[last:]), events[last:])
+                self.assertFalse(any(e.startswith(closing) for e in events[:last]))
+
     def test_cache_hits_after_calibration_are_counted_and_refuse(self) -> None:
         drive = LaterCache(FakeDisc())
         real_pass = dpmmeasure._Measurement._pass
@@ -580,49 +605,93 @@ class MeasurementTests(unittest.TestCase):
 
 class PipelineTests(unittest.TestCase):
     def test_runtime_load_requires_two_consecutive_full_busy_windows(self) -> None:
-        messages: list[str] = []
         with (
             mock.patch.object(
                 pipeline, "_dpm_cpu_times",
-                side_effect=[(0, 0, 0), (10, 100, 0), (90, 200, 0), (100, 300, 0), (110, 400, 0)],
+                side_effect=[(0, 0, 0), (10, 100, 0), (90, 200, 0), (95, 250, 0), (100, 300, 0), (110, 400, 0)],
             ),
-            mock.patch.object(pipeline.time, "monotonic", side_effect=[0, 30, 60, 90, 120]),
+            mock.patch.object(pipeline.time, "monotonic", side_effect=[0, 30, 60, 75, 90, 120]),
         ):
-            log = pipeline._dpm_progress_logger(FakeDrive(FakeDisc()), messages.append, retry_on_load=True)
-            for _ in range(3):
-                log("DPM: progress")
-            with self.assertRaises(pipeline._DpmSustainedLoad):
-                log("DPM: progress")
-        self.assertEqual(len(messages), 4)
+            stop = pipeline._dpm_load_watch(FakeDrive(FakeDisc()))
+            self.assertEqual([stop() for _ in range(4)], [None] * 4)
+            self.assertIn("80% in two consecutive windows", stop() or "")
 
-    def test_runtime_load_restarts_once_and_refuses_a_second_interruption(self) -> None:
-        drive = FakeDrive(FakeDisc())
-        track = Track(1, "MODE1", "raw", 0, True, 30_000, Path("Synth.bin"), 0)
-        settings = Settings(retry_on_host_load=True)
-        with (
-            mock.patch.object(dpmmeasure, "measure", side_effect=pipeline._DpmSustainedLoad("busy")) as measure_run,
-            mock.patch.object(pipeline, "_dpm_load_gate", return_value=({"averagePercent": 10}, None)) as gate,
-        ):
-            result = pipeline._time_reads(drive, drive.clock, track, "test", settings, silent_log)
-        self.assertIsNone(result.dpm)
-        self.assertEqual(result.record["status"], "refused")
-        self.assertEqual(result.record["hostLoadRestarts"], 1)
-        self.assertEqual(measure_run.call_count, 2)
-        gate.assert_called_once()
+    def test_runtime_load_that_cannot_be_sampled_does_not_stop(self) -> None:
+        stop = pipeline._dpm_load_watch(FakeDrive(FakeDisc()))
+        self.assertEqual([stop(), stop(), stop()], [None] * 3)
 
-    def test_runtime_load_returns_the_fresh_measurement_after_a_restart(self) -> None:
-        drive = FakeDrive(FakeDisc())
-        track = Track(1, "MODE1", "raw", 0, True, 30_000, Path("Synth.bin"), 0)
-        settings = Settings(retry_on_host_load=True)
-        completed = dpmmeasure.measure(drive, drive.clock, 0, 30_000, settings, silent_log)
-        self.assertIsNotNone(completed.dpm)
+    def measure_under_load(
+        self, stops: list[object], loads: list[float | None], mode: str = "auto", force: bool = False
+    ) -> dict:  # type: ignore[type-arg]
+        """Measure with one ``stop`` per attempt and the host loads the gates sample."""
+        settings = Settings(retry_on_host_load=True, force_host_load=force)
         with (
-            mock.patch.object(dpmmeasure, "measure", side_effect=[pipeline._DpmSustainedLoad("busy"), completed]),
-            mock.patch.object(pipeline, "_dpm_load_gate", return_value=({"averagePercent": 10}, None)),
+            mock.patch.object(pipeline, "open_dpm_drive", self.open_drive),
+            mock.patch.object(pipeline, "_dpm_load_watch", side_effect=stops),
+            mock.patch.object(pipeline, "_dpm_host_load", side_effect=loads),
         ):
-            result = pipeline._time_reads(drive, drive.clock, track, "test", settings, silent_log)
-        self.assertIs(result.dpm, completed.dpm)
-        self.assertEqual(result.record["hostLoadRestarts"], 1)
+            record = pipeline.measure_dpm(
+                "E:", self.disc, self.dump, self.dir, mode, settings, self.securom("4"), silent_log
+            )
+        assert record is not None
+        return record
+
+    @staticmethod
+    def stop_at(message_number: int):  # type: ignore[no-untyped-def]
+        """A ``stop`` that ends the measurement at its ``message_number``-th progress message."""
+        return mock.Mock(side_effect=[None] * (message_number - 1) + ["busy"])
+
+    def test_runtime_load_restarts_once_and_records_the_last_host_load(self) -> None:
+        record = self.measure_under_load([self.stop_at(2), lambda: None], [75, 20], force=True)
+        self.assertEqual((record["status"], record["hostLoadRestarts"]), ("measured", 1))
+        self.assertEqual(record["hostLoad"], {"averagePercent": 20, "limitPercent": 50, "samples": 1})
+        self.assertIsNotNone(self.disc.dpm)
+        self.assertEqual(dpm.read_sidecar_record(dpm.sidecar_path(self.dump)), record)
+
+    def test_a_second_interruption_is_refused_with_what_was_measured(self) -> None:
+        # 4 messages of calibration, 1 and 10 of the first pass, 1 and 3 of the second.
+        record = self.measure_under_load([self.stop_at(1), self.stop_at(19)], [5, 10])
+        self.assertEqual((record["status"], record["hostLoadRestarts"]), ("refused", 1))
+        self.assertIn("after the one allowed restart: busy", record["reason"])
+        self.assertEqual(record["hostLoad"]["averagePercent"], 10)
+        for name in ("drive", "requestedSpeed", "startSector", "resolution", "passes", "warnings"):
+            self.assertIn(name, record)
+        self.assertEqual(record["statistics"]["calibrations"], 3)
+        self.assertGreater(record["statistics"]["timedReads"], 0)
+        self.assertIsNone(self.disc.dpm)
+        kept = json.loads(dpm.sidecar_path(self.dump).read_text(encoding="utf-8"))
+        self.assertEqual(kept["record"], record)
+        details = kept["details"]
+        self.assertEqual((len(details["calibrations"]), len(details["passes"]), len(details["fractions"])), (3, 1, 2))
+        self.assertIsNotNone(details["fractions"][1][0])
+        self.assertIsNone(details["fractions"][1][-1])
+
+    def test_a_host_too_busy_to_restart_skips_and_writes_no_file(self) -> None:
+        for mode, force in (("auto", False), ("always", False), ("auto", True)):
+            with self.subTest(mode=mode, force=force):
+                loads = [5] + [90] * pipeline.DPM_LOAD_SAMPLES
+                record = self.measure_under_load([self.stop_at(1)], loads, mode, force)
+                self.assertEqual((record["status"], record["hostLoadRestarts"]), ("skipped", 0))
+                self.assertIn("90%", record["reason"])
+                self.assertEqual(
+                    record["hostLoad"],
+                    {"averagePercent": 90, "limitPercent": 50, "samples": pipeline.DPM_LOAD_SAMPLES},
+                )
+                self.assertIsNone(self.disc.dpm)
+                self.assertFalse(dpm.sidecar_path(self.dump).exists())
+
+    def test_a_host_load_unknown_before_a_restart_skips(self) -> None:
+        record = self.measure_under_load([self.stop_at(1)], [5, None])
+        self.assertEqual((record["status"], record["hostLoad"]), ("skipped", None))
+        self.assertIn("could not be sampled", record["reason"])
+        self.assertFalse(dpm.sidecar_path(self.dump).exists())
+
+    def test_load_is_not_checked_without_the_option(self) -> None:
+        with mock.patch.object(pipeline, "_dpm_load_watch") as watch:
+            record = self.measure("auto", self.securom("4"))
+        assert record is not None
+        watch.assert_not_called()
+        self.assertNotIn("hostLoadRestarts", record)
 
     def test_measurement_progress_reports_cpu_use_between_checkpoints(self) -> None:
         messages: list[str] = []
@@ -783,7 +852,7 @@ class ArchiveTests(unittest.TestCase):
         (directory / f"{name}.log").write_text(log, encoding="utf-8")
         return backends.Dump(sheet)
 
-    def measure(self, drive, clock, first, end, settings, log):  # type: ignore[no-untyped-def]
+    def measure(self, drive, clock, first, end, settings, log, stop=None):  # type: ignore[no-untyped-def]
         self.asked = (first, end, settings)
         record = {
             "drive": drive.description,
@@ -929,7 +998,7 @@ class SeparateMeasurementTests(unittest.TestCase):
         toc.append(TocEntry(dpmmeasure.LEAD_OUT, False, disc.total_sectors))
         return FakeDrive(FakeDisc(), toc=toc, data=lambda lba: iso[lba * 2048 : (lba + 1) * 2048], **options)  # type: ignore[arg-type]
 
-    def fake_measure(self, drive, clock, first, end, settings, log):  # type: ignore[no-untyped-def]
+    def fake_measure(self, drive, clock, first, end, settings, log, stop=None):  # type: ignore[no-untyped-def]
         self.measured.append((first, end))
         record = {
             "drive": drive.description,
@@ -969,6 +1038,24 @@ class SeparateMeasurementTests(unittest.TestCase):
         self.assertEqual(load.call_count, 1)
         self.assertEqual(code, cli.EXIT_OK, err)
         self.assertEqual(json.loads(out)["status"], "measured")
+
+    def test_standalone_skips_when_load_stops_it_and_the_host_stays_busy(self) -> None:
+        def interrupted(drive, clock, first, end, settings, log, stop=None):  # type: ignore[no-untyped-def]
+            return dpmmeasure.Result(None, {"status": "refused", "reason": "busy"}, {}, interrupted=True)
+
+        loads = [5] + [90] * pipeline.DPM_LOAD_SAMPLES
+        with (
+            mock.patch.object(self, "fake_measure", interrupted),
+            mock.patch.object(pipeline, "_dpm_host_load", side_effect=loads),
+        ):
+            code, out, _ = self.run_command("--dpm-retry-on-load")
+        record = json.loads(out)
+        self.assertEqual(code, cli.EXIT_FAILED)
+        self.assertEqual((record["status"], record["file"], record["hostLoad"]["averagePercent"]), ("skipped", None, 90))
+        self.assertFalse(dpm.sidecar_path(self.sheet).exists())
+        # The next run needs no --replace.
+        code, _, err = self.run_command()
+        self.assertEqual(code, cli.EXIT_OK, err)
 
     def test_the_dumped_disc_is_measured_and_convert_takes_the_measurement(self) -> None:
         code, out, err = self.run_command()
@@ -1051,7 +1138,7 @@ class SeparateMeasurementTests(unittest.TestCase):
     def test_a_refused_measurement_exits_with_failure_and_keeps_its_record(self) -> None:
         measured = self.fake_measure
 
-        def refused(drive, clock, first, end, settings, log):  # type: ignore[no-untyped-def]
+        def refused(drive, clock, first, end, settings, log, stop=None):  # type: ignore[no-untyped-def]
             result = measured(drive, clock, first, end, settings, log)
             return dpmmeasure.Result(None, {**result.record, "status": "refused", "reason": "test"}, {})
 
@@ -1068,7 +1155,7 @@ class SeparateMeasurementTests(unittest.TestCase):
         accepted = sidecar.read_bytes()
         measured = self.fake_measure
 
-        def refused(drive, clock, first, end, settings, log):  # type: ignore[no-untyped-def]
+        def refused(drive, clock, first, end, settings, log, stop=None):  # type: ignore[no-untyped-def]
             result = measured(drive, clock, first, end, settings, log)
             return dpmmeasure.Result(None, {**result.record, "status": "refused", "reason": "test"}, {})
 

@@ -38,6 +38,8 @@ from .dpm import UNITS_PER_TURN, Dpm
 from .tools import Log
 
 Clock = Callable[[], int]
+# Asked at each progress message while the disc is read: why to end the measurement, or None to go on.
+Stop = Callable[[], str | None]
 
 # CD geometry: the program area runs from a radius of about 23 mm to 58 mm, and a sector is
 # 1.2 to 1.4 m/s divided by 75 long, so a turn holds about 7.5 to 23 sectors. A little room
@@ -174,6 +176,8 @@ class Result:
     dpm: Dpm | None
     record: dict[str, object]
     details: dict[str, object] = field(default_factory=dict)
+    # Whether the caller's ``stop`` ended it, rather than a check of the measurement.
+    interrupted: bool = False
 
 
 @dataclass(frozen=True)
@@ -201,6 +205,10 @@ class _Refused(Exception):
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
+
+
+class _Interrupted(_Refused):
+    """The caller's ``stop`` gave a reason to end the measurement."""
 
 
 def _median(values: Sequence[float]) -> float:
@@ -238,13 +246,16 @@ def _percentile(values: Sequence[float], share: float) -> float:
 
 
 class _Measurement:
-    def __init__(self, drive: Drive, clock: Clock, first: int, end: int, settings: Settings, log: Log) -> None:
+    def __init__(
+        self, drive: Drive, clock: Clock, first: int, end: int, settings: Settings, log: Log, stop: Stop | None = None
+    ) -> None:
         self.drive = drive
         self.clock = clock
         self.first = first
         self.end = end
         self.settings = settings
         self.log = log
+        self.stop = stop
         self.timed_reads = 0
         self.cache_hits = 0
         self.calibrations: list[Calibration] = []
@@ -277,6 +288,13 @@ class _Measurement:
             found["fractions"] = [[None if v is None else round(v, 5) for v in p] for p in self.fractions]
             found["passes"] = [[None if v is None else round(v, 5) for v in p] for p in self.passes]
         return found
+
+    def _progress(self, message: str) -> None:
+        """Log a progress message, then end the measurement when ``stop`` gives a reason to."""
+        self.log(message)
+        reason = self.stop() if self.stop is not None else None
+        if reason is not None:
+            raise _Interrupted(reason)
 
     # Reads
 
@@ -424,8 +442,10 @@ class _Measurement:
         return (elapsed / self._period(lba).period) % 1.0
 
     def _pass(self, points: list[int]) -> list[float | None]:
-        """One chained pass: the fractional turn of each bin, None where it was not timed."""
+        """One chained pass: the fractional turn of each bin, None where it was not timed. They go
+        into ``self.fractions`` from the start, so an interrupted pass keeps what it timed."""
         fractions: list[float | None] = [None] * (len(points) - 1)
+        self.fractions.append(fractions)
         anchored = False
         last = 0
         failures = 0
@@ -443,15 +463,17 @@ class _Measurement:
                     if elapsed is not None:
                         fractions[i - 1] = self._fraction(elapsed, lba)
                 anchored, last = True, now
+            # After the last read there is nothing left of the pass to stop.
+            report = self.log if i == len(points) - 1 else self._progress
             report_time = monotonic()
             if report_time >= next_report:
-                self.log(
+                report(
                     f"DPM: {i + 1}/{len(points)} reads attempted, last sector {lba}, "
                     f"{failures} failed reads"
                 )
                 next_report = report_time + 30
             if anchored and i and i % max(1, len(points) // 10) == 0:
-                self.log(f"DPM: {100 * i // len(points)}% of the pass, sector {lba}")
+                report(f"DPM: {100 * i // len(points)}% of the pass, sector {lba}")
         return fractions
 
     def _spin_up(self, lba: int) -> None:
@@ -523,9 +545,9 @@ class _Measurement:
         self._spin_up(self.first)
         positions = list(range(self.first, self.end - settings.sweep - 1, settings.recalibrate_every))
         positions.append(self.end - settings.sweep - 1)
-        self.log(f"DPM: calibrating the rotation at {len(positions)} places")
+        self._progress(f"DPM: calibrating the rotation at {len(positions)} places")
         for number, lba in enumerate(positions, start=1):
-            self.log(f"DPM: calibration location {number}/{len(positions)}, sector {lba}")
+            self._progress(f"DPM: calibration location {number}/{len(positions)}, sector {lba}")
             calibration = self._calibrate(lba)
             if self.calibrations and calibration.lba <= self.calibrations[-1].lba:
                 continue
@@ -533,10 +555,9 @@ class _Measurement:
         self.points = points
         passes = self.passes
         for number in range(settings.passes):
-            self.log(f"DPM: pass {number + 1} of {settings.passes} over {bins} steps of {settings.resolution} sectors")
+            self._progress(f"DPM: pass {number + 1} of {settings.passes} over {bins} steps of {settings.resolution} sectors")
             self._spin_up(self.first)
             fractions = self._pass(points)
-            self.fractions.append(fractions)
             passes.append(self._unwrap(fractions, points))
         if self.timed_reads and self.cache_hits > MAXIMUM_CACHE_HIT_SHARE * self.timed_reads:
             raise _Refused(
@@ -644,11 +665,16 @@ class _Measurement:
         return dpm, stats, details, warnings
 
 
-def measure(drive: Drive, clock: Clock, first: int, end: int, settings: Settings, log: Log) -> Result:
+def measure(
+    drive: Drive, clock: Clock, first: int, end: int, settings: Settings, log: Log, stop: Stop | None = None
+) -> Result:
     """Measure the DPM of sectors ``first`` to ``end`` (exclusive) in ``drive``.
 
     The result's ``dpm`` is None when the measurement was refused; its ``record`` then says why.
-    A failing read leaves its step to the other passes and to reading it again.
+    A failing read leaves its step to the other passes and to reading it again. ``stop`` is asked
+    after each progress message whether to end the measurement. When it gives a reason, the result
+    is refused for it, with ``interrupted`` set and the record and details gathered so far. It is
+    not asked once the passes are over, so a completed measurement is never discarded for it.
     """
     settings.check()
     record: dict[str, object] = {
@@ -658,11 +684,12 @@ def measure(drive: Drive, clock: Clock, first: int, end: int, settings: Settings
         "resolution": settings.resolution,
         "passes": settings.passes,
     }
-    measurement = _Measurement(drive, clock, first, end, settings, log)
+    measurement = _Measurement(drive, clock, first, end, settings, log, stop)
     try:
         dpm, stats, details, warnings = measurement.run()
     except _Refused as refused:
-        log(f"DPM: refused: {refused.reason}")
+        interrupted = isinstance(refused, _Interrupted)
+        log(f"DPM: stopped the measurement: {refused.reason}" if interrupted else f"DPM: refused: {refused.reason}")
         return Result(
             None,
             {
@@ -678,6 +705,7 @@ def measure(drive: Drive, clock: Clock, first: int, end: int, settings: Settings
                 "warnings": [],
             },
             measurement.details(),
+            interrupted,
         )
     for warning in warnings:
         log(f"DPM: warning: {warning}")
