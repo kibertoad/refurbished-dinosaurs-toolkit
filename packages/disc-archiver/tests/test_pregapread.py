@@ -171,6 +171,22 @@ class DumpTests(unittest.TestCase):
             write_dump(self.sheet, lambda lba, whole=whole: (whole[(lba + 150) * 2352 :][:2352], GOOD), offset=offset, start=-152)
             self.assertEqual(self.ranges(), [(-150, last, "notRead"), (last + 1, -1, "empty")])
 
+    def test_made_up_zeros_at_the_end_of_a_mode_2_sector(self) -> None:
+        # Its subheader copies then differ, which leaves no EDC to check.
+        raw = mode2(-50, b"\x00\x00\x08\x00", ZEROS, 2072)
+        part = (DUMP_SAMPLES - READ_OFFSET) * 4
+        write_dump(self.sheet, lambda lba: (raw[:part] + bytes(2352 - part), GOOD) if lba == -50 else empty(lba))
+        self.assertEqual(self.ranges()[1:], [(-135, -51, "empty"), (-50, -50, "notRead"), (-49, -1, "empty")])
+
+    def test_the_tracks_of_a_dumps_first_session(self) -> None:
+        def listed(tracks: int, lead_out: str) -> str:
+            lines = [f"  track {n:0{len(lead_out)}} {{ audio }}\n    index 01 {{ LBA: {n * 1000:6}, MSF: 00:00:00 }}" for n in range(1, tracks + 1)]
+            return "disc TOC:\n" + "\n".join(lines) + f"\n  track {lead_out} {{ audio }}\n    index 01 {{ LBA: 99000, MSF: 00:00:00 }}\n\nmedia"
+
+        for count, name in ((9, "A"), (12, "AA")):
+            tracks, lead_out = pregapread._first_session(listed(count, name))
+            self.assertEqual((tracks, lead_out), ([(n, n * 1000) for n in range(1, count + 1)], 99000))
+
     def test_a_run_that_did_not_dump_is_not_the_dumps(self) -> None:
         dump = redumper_log(pregap_start=START, write_offset=0)
         # redumper logs the drive and then stops: "dump already exists".
@@ -572,9 +588,40 @@ class CopyTests(unittest.TestCase):
         other[16 * 2048 + 820] ^= 1
         self.assert_image_refused(self.make_image(disc=bytes(other)), "problem", "the volume descriptor differs")
 
+    def test_backfill_does_not_take_an_images_files_without_the_volume_descriptor(self) -> None:
+        before = self.make_image()
+        with (self.rip_dir / "archival" / "Raw.state").open("r+b") as state:
+            state.seek((16 - dataerrors.STATE_FIRST_LBA) * DUMP_SAMPLES + 100)
+            state.write(bytes([C2]))
+        self.assert_image_refused(before, "unknown", "sector 16, the volume descriptor, was not read without an error")
+
+    def test_backfill_keeps_the_safedisc_note_after_a_refused_run(self) -> None:
+        self.make_image()
+        log = self.rip_dir / "archival" / "Raw.log"
+        refused = redumper_log(pregap_start=START).split("disc TOC:")[0] + "error: dump already exists\n"
+        text = log.read_text(encoding="utf-8") + f"\n*** PROTECTION (time check: 0s)\n\n{SAFEDISC}\n" + refused
+        log.write_text(text, encoding="utf-8")
+        with (self.rip_dir / "archival" / "Raw.state").open("r+b") as state:
+            state.seek((-3 - dataerrors.STATE_FIRST_LBA) * DUMP_SAMPLES)
+            state.write(bytes([C2]) * DUMP_SAMPLES)
+        self.assertIn("only 74 of the 75 sectors", self.backfill()[1]["safeDisc"] or "")
+
+    def test_backfill_takes_a_dump_whose_end_the_drives_offset_cut_off(self) -> None:
+        self.make_image()
+        archival = self.rip_dir / "archival"
+        total = read_cue(self.rip_dir / "bincue-split" / "Game.cue").total_sectors
+        log = archival / "Raw.log"
+        # The end of a dump at read offset +667 without overread. Only the size check uses it here.
+        log.write_text(log.read_text(encoding="utf-8").replace("read offset: +6,", "read offset: +667,"), encoding="utf-8")
+        size = (total - dataerrors.STATE_FIRST_LBA) * DUMP_SAMPLES - 667
+        for suffix, scale in ((".state", 1), (".scram", 4)):
+            with (archival / f"Raw{suffix}").open("r+b") as handle:
+                handle.truncate(size * scale)
+        self.assertEqual(self.backfill()[1]["status"], "missing", self.backfill()[1]["reason"])
+
     def test_backfill_refuses_an_images_files_with_another_layout(self) -> None:
         self.assert_image_refused(
-            self.make_image(log=redumper_log(pregap_start=START, write_offset=0, lead_out=999)), "problem", "another lead-out"
+            self.make_image(log=redumper_log(pregap_start=START, write_offset=0, lead_out=999)), "problem", "does not list the tracks and lead-out"
         )
 
     def test_backfill_replaces_an_unknown_record(self) -> None:

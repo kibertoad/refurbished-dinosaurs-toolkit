@@ -61,8 +61,9 @@ _SAMPLES = dataerrors.STATE_SAMPLES
 # ("dump already exists") or one that only ran another command on the drive does not.
 _DUMP_STARTED = re.compile(r"^disc TOC:", re.MULTILINE)
 _ARGUMENTS = re.compile(r"^arguments: (.*)$", re.MULTILINE)
-# ``TOC::print`` (``cd/toc.ixx``): "track N { flags }", "track A" for the lead-out, and index lines.
-_TOC_TRACK = re.compile(r"^\s*track (\d+|A) \{")
+# ``TOC::print`` (``cd/toc.ixx``): "track N { flags }", "track A" for the lead-out
+# ("track AA" from ten tracks on), and index lines.
+_TOC_TRACK = re.compile(r"^\s*track (\d+|A+) \{")
 _TOC_INDEX1 = re.compile(r"^\s*index 01 \{ LBA:\s*(?:\[\s*)?(-?\d+)")
 _WRITE_OFFSET = re.compile(r"^disc write offset: ([+-]?\d+)\s*$", re.MULTILINE)
 # What keeps a dump from asking for every sector from the drive's pre-gap start on.
@@ -189,8 +190,8 @@ def find(sheet: Path, disc: Disc, log: Log) -> PregapRead | None:
 class _Dump:
     """A dump's files and what redumper's log says of them: the disc's write ``offset``, the first
     sample ``asked`` for (None when the log does not show that the dump asked for every sector from
-    the drive's start on), the ``drive`` configuration, the log's whole ``text`` and the part the
-    dump's own ``run`` wrote."""
+    the drive's start on), the ``drive`` configuration, the part of the log the dump's own ``run``
+    wrote, and the ``text`` of that run and of the later ones that worked on its files."""
 
     state: Path
     scram: Path
@@ -227,12 +228,16 @@ def _open_dump(sheet: Path) -> _Dump:
         raise PregapReadUnknown(f"{log_path.name} cannot be read: {error}") from None
     dumps = [r for r in dataerrors.runs(text) if _DUMP_STARTED.search(r) and backends.redumper_last_run(r)]
     run = dumps[-1] if dumps else ""
+    # A later run that logged the drive and neither dumped nor refined was refused or ran another
+    # command on the drive, so it says nothing about the files.
+    later = dataerrors.runs(text[text.rindex(run) + len(run) :])
+    text = run + "".join(r for r in later if not backends.redumper_last_run(r))
     drive = backends.redumper_drive(run)
     if drive is None:
         raise PregapReadUnknown(f"{log_path.name} does not show a dump and the drive configuration redumper read with")
     # A dump replaces the files, so what runs before it logged is not about them. A later split or
     # refine run logs the offset again.
-    offsets = _WRITE_OFFSET.findall(text[text.rindex(run) :])
+    offsets = _WRITE_OFFSET.findall(text)
     if not offsets:
         raise PregapReadUnknown(f"{log_path.name} gives no disc write offset, which places the sectors in {state_path.name}")
     offset = int(offsets[-1])
@@ -305,18 +310,20 @@ def from_raw_files(sheet: Path, disc: Disc) -> Matched:
     tracks, lead_out = _first_session(dump.run)
     wanted = [(t.number, t.index1) for t in session.tracks]
     if tracks != wanted or lead_out != session.lead_out:
-        raise DiscError(f"{dump.log.name} lists other tracks or another lead-out than the image has, so its dump is of another disc")
+        raise DiscError(f"{dump.log.name} does not list the tracks and lead-out of the image's first session, so its dump is not known to be of the image's disc")
     try:
         states, samples = dump.state.stat().st_size, dump.scram.stat().st_size
     except OSError as error:
         raise PregapReadUnknown(f"the dump's files cannot be read: {error}") from None
-    # A dump can miss the last samples before the lead-out, which the drive's offset puts past it.
-    if samples != states * 4 or states < (session.lead_out - 1 - dataerrors.STATE_FIRST_LBA) * _SAMPLES + dump.offset:
+    # A dump can miss the last samples before the lead-out, which the offsets put past the last
+    # sector the drive reads.
+    spare = _SAMPLES + max(0, int(dump.drive["readOffset"]) + dump.offset)  # type: ignore[call-overload]
+    if samples != states * 4 or states < (session.lead_out - dataerrors.STATE_FIRST_LBA) * _SAMPLES + dump.offset - spare:
         raise DiscError(f"{dump.state.name} and {dump.scram.name} do not hold the disc {dump.log.name} lists")
     equal, compared = _compare(dump, disc)
     evidence = (
-        f"{dump.log.name} shows redumper's dump from a drive ({dump.drive['vendor']} {dump.drive['product']}), its tracks are the "
-        f"image's, and {equal} of {compared} sectors of track 1 compared with {dump.scram.name} are equal"
+        f"{dump.log.name} shows redumper's dump from a drive ({dump.drive['vendor']} {dump.drive['product']}), the tracks of its "
+        f"first session are the image's, and {equal} of {compared} sectors of track 1 compared with {dump.scram.name} are equal"
     )
     return Matched(read, backends.redumper_disc_analysis(dump.text), evidence)
 
@@ -332,7 +339,7 @@ def _first_session(run: str) -> tuple[list[tuple[int, int]], int | None]:
         if track := _TOC_TRACK.match(line):
             current = track.group(1)
         elif (index := _TOC_INDEX1.match(line)) and current is not None:
-            if current == "A":
+            if current.startswith("A"):
                 return tracks, int(index.group(1))
             tracks.append((int(current), int(index.group(1))))
     return tracks, None
@@ -348,12 +355,14 @@ def _compare(dump: _Dump, disc: Disc) -> tuple[int, int]:
     sector may differ, or one in 50, though not sector 16 of a data track, the volume descriptor, which
     holds the time the disc was mastered.
 
+    :raises PregapReadUnknown: sector 16 of a data track could not be compared.
     :raises DiscError: more differ, or fewer than :data:`LEAST_EQUAL` are equal.
     """
     track = disc.tracks[0]
     wanted = sorted({*range(16, min(32, track.length)), *(i * track.length // SPREAD for i in range(SPREAD))})
     equal = compared = 0
-    descriptor = True
+    # Whether sector 16 was equal, None until it is compared.
+    descriptor = None
     try:
         with dump.state.open("rb") as states, dump.scram.open("rb") as samples:
             for lba in wanted:
@@ -371,13 +380,21 @@ def _compare(dump: _Dump, disc: Disc) -> tuple[int, int]:
                     continue
                 compared += 1
                 equal += mine == theirs
-                descriptor = descriptor and (lba != 16 or track.is_audio or mine == theirs)
+                if lba == 16:
+                    descriptor = mine == theirs
     except OSError as error:
         raise PregapReadUnknown(f"the dump or the image cannot be read: {error}") from None
+    if track.is_audio:
+        descriptor = True
+    elif descriptor is None and equal >= LEAST_EQUAL:
+        raise PregapReadUnknown(
+            f"sector 16, the volume descriptor, was not read without an error into {dump.scram.name} or holds only zeros, "
+            "so the dump is not known to be of the image's disc"
+        )
     if not descriptor or compared - equal > max(1, compared // 50) or equal < LEAST_EQUAL:
         raise DiscError(
             f"only {equal} of {compared} sectors of track 1 compared with {dump.scram.name} are equal"
-            + ("" if descriptor else ", and the volume descriptor differs")
+            + (", and the volume descriptor differs" if descriptor is False else "")
             + ", so the dump is not known to be of the image's disc"
         )
     return equal, compared
@@ -416,11 +433,10 @@ def _addressed(sector: bytes, lba: int) -> bool:
 def _data_sector(raw: bytes, lba: int, split: int) -> str:
     """What a sector of a data track, returned without an error and still scrambled, holds. Its
     samples from ``split`` on came from a later read than those before."""
-    found = _judge(raw, lba)
-    # No part of a scrambled sector is all zeros, so the drive made up what one read gave.
-    if found == DAMAGED and not (any(raw[: split * 4]) and any(raw[split * 4 :])):
-        return DAMAGED if split == 0 and any(raw) else NOT_READ
-    return found
+    # No part of a scrambled sector is all zeros: the drive made up what that read gave.
+    if any(part and not any(part) for part in (raw[: split * 4], raw[split * 4 :])):
+        return NOT_READ
+    return _judge(raw, lba)
 
 
 def _judge(raw: bytes, lba: int) -> str:

@@ -284,9 +284,10 @@ disc-archiver backfill-pregap-read --input "D:\Discs" --add --accept-personal-us
 A manifest can name an image as its source although `archival/` holds redumper's dump, as when the
 image was repaired or converted by hand after the dump. Then the files themselves have to show it:
 `archival/` holds one `.state`, redumper's log beside it shows a dump from a drive, its table of contents
-has the image's tracks and lead-out, and `.state` and `.scram` hold that disc. Up to 144 sectors of track
+has the tracks and lead-out of the image's first session, and `.state` and `.scram` hold that disc. Up to 144 sectors of track
 1 that the drive read without an error are compared with the `.scram`. A repaired image may differ
-in one sector, or one in 50, but not in the volume descriptor, and at least 8 sectors with data have to be equal.
+in one sector, or one in 50, but not in the volume descriptor (sector 16; a rip whose dump did not
+read it well is `unknown`), and at least 8 sectors with data have to be equal.
 Two pressings whose data is equal cannot be told apart this way. `evidence` and the `inPlaceUpdates`
 entry say what was found, and the rest of `source` stays as it was.
 
@@ -855,8 +856,8 @@ My Game/
   `firstTrackPregapRead` is [what the drive found there](#what-the-drive-found-there). `status`
   `recorded` has the `origin` file it was read from, `track1Sectors` and `ranges`, as in the
   `.pregap.json`. `unknown` has the `reason`. Both have `safeDisc`, a note when redumper found
-  SafeDisc and the pregap's last second was not read whole, else null (always for `convert`, whose
-  source has no `discAnalysis`). It is null when the source has
+  SafeDisc and the pregap's last second was not read whole, else null. `convert` always
+  writes null, since its source has no `discAnalysis`. It is null when the source has
   neither redumper's files nor a `.pregap.json` (always for cdrdao and the data track copy).
   `qSeek` is the [Q timing](#q-timing). It is null for a rip whose dump has no subchannel read
   from the disc, and for a `convert` whose source has no `.qseek.json` beside it. Otherwise it
