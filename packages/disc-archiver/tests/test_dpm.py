@@ -579,6 +579,19 @@ class MeasurementTests(unittest.TestCase):
 
 
 class PipelineTests(unittest.TestCase):
+    def test_measurement_progress_reports_cpu_use_between_checkpoints(self) -> None:
+        messages: list[str] = []
+        with mock.patch.object(
+            pipeline, "_dpm_cpu_times", side_effect=[(0, 0, 0), (25, 50, 50), (100, 125, 75)],
+        ):
+            log = pipeline._dpm_progress_logger(FakeDrive(FakeDisc()), messages.append)
+            log("DPM: pass 1")
+            log("DPM: reads attempted")
+        self.assertEqual(messages, [
+            "DPM: pass 1 (host CPU 75% since previous checkpoint)",
+            "DPM: reads attempted (host CPU 25% since previous checkpoint)",
+        ])
+
     def setUp(self) -> None:
         self._temp = tempfile.TemporaryDirectory()
         self.dir = Path(self._temp.name)

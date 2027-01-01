@@ -1659,8 +1659,8 @@ DPM_LOAD_SECONDS = 5
 DPM_LOAD_SAMPLES = 60
 
 
-def _dpm_host_load(handle: dpmmeasure.CheckedDrive) -> float | None:
-    """Average system CPU use over ``DPM_LOAD_SECONDS``, or None when it cannot be sampled."""
+def _dpm_cpu_times(handle: dpmmeasure.Drive) -> tuple[int, int, int] | None:
+    """Snapshot the Windows idle, kernel and user counters without waiting."""
     import ctypes
     from ctypes import wintypes
 
@@ -1671,17 +1671,49 @@ def _dpm_host_load(handle: dpmmeasure.CheckedDrive) -> float | None:
     get_times = ctypes.WinDLL("kernel32", use_last_error=True).GetSystemTimes  # type: ignore[attr-defined]
     get_times.argtypes = [ctypes.POINTER(wintypes.FILETIME)] * 3
     get_times.restype = wintypes.BOOL
-    samples = []
-    for sample in range(2):
-        if sample:
-            time.sleep(DPM_LOAD_SECONDS)
-        counters = [wintypes.FILETIME() for _ in range(3)]
-        if not get_times(*(ctypes.byref(counter) for counter in counters)):
-            return None
-        samples.append([counter.dwHighDateTime << 32 | counter.dwLowDateTime for counter in counters])
-    idle, kernel, user = (end - start for start, end in zip(*samples, strict=True))
+    idle, kernel, user = (wintypes.FILETIME() for _ in range(3))
+    if not get_times(ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user)):
+        return None
+    return (
+        idle.dwHighDateTime << 32 | idle.dwLowDateTime,
+        kernel.dwHighDateTime << 32 | kernel.dwLowDateTime,
+        user.dwHighDateTime << 32 | user.dwLowDateTime,
+    )
+
+
+def _dpm_cpu_percent(start: tuple[int, int, int], end: tuple[int, int, int]) -> float | None:
+    idle, kernel, user = (b - a for a, b in zip(start, end, strict=True))
     total = kernel + user  # Windows includes idle time in the kernel counter.
     return 100 * (total - idle) / total if total > 0 else None
+
+
+def _dpm_host_load(handle: dpmmeasure.CheckedDrive) -> float | None:
+    """Average system CPU use over ``DPM_LOAD_SECONDS``, or None when it cannot be sampled."""
+    start = _dpm_cpu_times(handle)
+    if start is None:
+        return None
+    time.sleep(DPM_LOAD_SECONDS)
+    end = _dpm_cpu_times(handle)
+    return _dpm_cpu_percent(start, end) if end is not None else None
+
+
+def _dpm_progress_logger(handle: dpmmeasure.Drive, log: Log) -> Log:
+    """Annotate existing measurement messages with CPU use since the last checkpoint."""
+    previous = _dpm_cpu_times(handle)
+    if previous is None:
+        return log
+
+    def report(message: str) -> None:
+        nonlocal previous
+        current = _dpm_cpu_times(handle)
+        if current is not None and previous is not None:
+            load = _dpm_cpu_percent(previous, current)
+            if load is not None:
+                message += f" (host CPU {load:.0f}% since previous checkpoint)"
+        previous = current
+        log(message)
+
+    return report
 
 
 def _dpm_load_gate(
@@ -1804,7 +1836,7 @@ def _time_reads(
         f"DPM: {cause}. Timing reads of the data track (sectors {track.index1} to {track.end - 1}) at {settings.speed}x "
         f"in {settings.passes} passes, which takes several minutes. Leave the computer idle meanwhile."
     )
-    return dpmmeasure.measure(handle, clock, track.index1, track.end, settings, log)
+    return dpmmeasure.measure(handle, clock, track.index1, track.end, settings, _dpm_progress_logger(handle, log))
 
 
 def _close(handle: object) -> None:
