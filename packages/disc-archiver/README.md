@@ -356,7 +356,17 @@ that the copy has no DPM data. `--dpm-force` measures at once despite the load, 
 under the drive in the window. Calibration and quality checks still apply.
 The measurement takes several minutes. Leave the computer idle meanwhile. The log names each
 calibration location and its starting sector before
-reading it. During each pass, the log reports attempted reads, the last sector and
+reading it. Calibration and pass messages include average system CPU use since the previous
+checkpoint when Windows supplies the counters. By default these samples are diagnostic.
+With `--dpm-retry-on-load`, two consecutive checkpoint windows of at least 30 seconds averaging
+80% CPU use or more stop the attempt. The tool waits for CPU use to fall below the preflight
+limit and restarts from calibration once. If the computer stays busy for five minutes, or its CPU
+use cannot be sampled, the measurement is skipped and no `.dpm.json` is written, also with
+`--dpm always` or `--dpm-force`. If load stops the second attempt too, the measurement is refused,
+and its file keeps what that attempt measured. Load is checked after each failed calibration
+attempt too, so a calibration that fails during such load restarts the measurement. One that fails
+before load has lasted two windows is refused without a restart. Load is not checked once the passes are over, so a
+completed measurement is judged by its quality checks alone. During each pass, the log reports attempted reads, the last sector and
 the number of read failures roughly every 30 seconds as drive calls return. It runs on Windows
 only, through SCSI pass-through, with the drive the
 dump was made in, or later in any drive with `disc-archiver dpm` (below).
@@ -377,7 +387,7 @@ the reference copy opens with its DPM data in rust-dos or CDEmu without a conver
 `archival/<name>.dpm.json` keeps it with every calibration and step, the read times of each
 sweep a calibration did not use (`rejectedSweeps`: its `lba`, `reason` and `timesNs`), and the
 step `points` with each pass's fractional turns (`fractions`) and unwrapped turns (`passes`). A
-refused measurement's file keeps as much of that as was measured before the refusal. When the formats asked for
+refused measurement's file keeps as much of that as was measured before the refusal; a pass that host load interrupted has `fractions`, null from where it stopped, and no `passes` entry. When the formats asked for
 include neither `mds` nor `bincue-split`, the rip says so, and a later `convert --format mds` of the dump makes the copy. Both hold one session, so for a disc of several sessions the rip says that only the `.dpm.json` keeps the data. `convert` of the archival
 cue sheet takes the `.dpm.json` beside it, and of an `.mds` the image's own DPM block, into the
 `mds` copy and the `bincue-split` descriptor, whose DPM data and tracks `verification` compares
@@ -831,11 +841,13 @@ My Game/
 
   `dpm` is the [DPM measurement](#data-positions-dpm). For a rip it is null when nothing called for one, and otherwise holds `trigger` (why it ran or would have) and `status`:
   - `measured`: accepted, and held by the `mds` copy when the formats include one. With `drive` (the drive's inquiry), `requestedSpeed`, `startSector` (the data track's INDEX 01), `resolution`, `passes`, `entries`, `file` (the `.dpm.json`, relative to the output folder), `warnings` and `statistics`: `measuredSpeed` (from the sector time the calibrations found), `rotationPeriodMs` (`min` and `max`), `sectorsPerTurn` (median of the first and last tenth of the steps, `min` and `max`), `jitter` (`median` and `p95` disagreement between passes in 1/256 of a turn, null after one pass), `timedReads`, `cacheHits`, `remeasuredSteps`, `interpolatedSteps`, `calibrations` and `calibrationAttempts`.
-  - `refused`: the checks rejected it, and `reason` says which. The same fields, with the statistics gathered up to the refusal and no `entries`.
+  - `refused`: the checks rejected it, or with `--dpm-retry-on-load` host load stopped it a second time, and `reason` says which. The same fields, with the statistics gathered up to the refusal and no `entries`.
   - `unavailable`: it could not run, and `reason` says why: not on Windows, the drive could not be opened, or the disc has no data track.
-  - `skipped`: `--dpm never`, or with `--dpm auto` a CPU that stayed busy, kept the measurement from running, and `reason` says which.
+  - `skipped`: `--dpm never`, or with `--dpm auto` a CPU that stayed busy, kept the measurement from running, or with `--dpm-retry-on-load` host load stopped it and the computer stayed too busy to restart, and `reason` says which.
 
-  Where CPU use was sampled before the measurement, `hostLoad` holds the last sample: `averagePercent`, `limitPercent` and `samples`, how many were taken. It is null where it could not be sampled, and absent when the measurement ended before sampling.
+  `hostLoadRestarts` is present when host load stopped an attempt: 1 when the measurement was restarted, 0 when it was not.
+
+  Where CPU use was sampled before the measurement, `hostLoad` holds the last sample, taken before the restart when one was tried: `averagePercent`, `limitPercent` and `samples`, how many were taken. It is null where it could not be sampled, and absent when the measurement ended before sampling.
 
   For `convert`, `dpm` is null, or `status` `fromSource` with `startSector`, `resolution` and `entries` when the source carries DPM data. A cue sheet with a `.dpm.json` beside it adds `measurement`, the `dpm` record of the rip or `disc-archiver dpm` run that wrote the file; when that measurement holds no data (it was `refused`), `status` is `notInSource` with only `measurement`, so the converted copy still records that it lacks DPM data a protection checks.
   `subchannel` is the [subchannel](#subchannel) file beside the cue sheet the copies were written
