@@ -347,8 +347,15 @@ at each wrap. A read completes when its sector passes the head, and a drive whos
 depends on the distance to the sector answers the reads past some distance a whole turn later or
 sooner than those before it, so the drops do not come a turn apart; the fit of every read time
 counts those whole turns. Entries are `--dpm-resolution` sectors apart (50), in
-`--dpm-passes` passes (2) whose disagreement is the jitter. It takes several minutes; leave the
-computer idle meanwhile. The log names each calibration location and its starting sector before
+`--dpm-passes` passes (2) whose disagreement is the jitter. Before calibration, the archiver
+samples system CPU use for five seconds. At 50% average use or higher it samples again for up to
+five minutes, until the computer is idle. If it stays busy, `--dpm auto` skips the measurement and
+records the reason, `--dpm always` measures anyway, and `disc-archiver dpm` exits 1 without writing
+a `.dpm.json`. A rip that skipped it still finishes with its usual exit code, and its summary says
+that the copy has no DPM data. `--dpm-force` measures at once despite the load, as does the tick box
+under the drive in the window. Calibration and quality checks still apply.
+The measurement takes several minutes. Leave the computer idle meanwhile. The log names each
+calibration location and its starting sector before
 reading it. During each pass, the log reports attempted reads, the last sector and
 the number of read failures roughly every 30 seconds as drive calls return. It runs on Windows
 only, through SCSI pass-through, with the drive the
@@ -377,7 +384,7 @@ cue sheet takes the `.dpm.json` beside it, and of an `.mds` the image's own DPM 
 with the source. A `bincue-split` copy's cue sheet has no `.dpm.json` beside it, so to convert that copy with its DPM data, give `convert` its `.mds`. Other formats have no place for DPM data and list it under `notCompared`. The manifest
 records it in [`source.dpm`](#the-output-folder).
 
-`disc-archiver dpm --drive E: --input "<folder>/archival/<name>.cue"` measures a disc dumped before: one ripped with `--dpm never`, one whose measurement was refused, or one to measure again in a drive that reads it better, such as a scratched disc in a drive that copes with scratches better than the one that dumped it. Before timing anything it checks that the disc in the drive is the dumped one. The drive's table of contents has to list the dump's tracks (number, data or audio, INDEX 01 address) and the dump's lead-out. Where the dump only assumed the gap before a later session (a cue sheet whose later session opens with audio), that session's addresses and the lead-out after it are compared from where the drive puts the session's first track, which has to leave at least the standard gap. Then the user data of the primary volume descriptor and of 24 sectors spread over the first data track has to equal the dump's. A sector the dump or the drive could not read is left out, as is one the dump kept with a data error (its recorded EDC fails). At least 8 matching sectors have to hold more than zeros, since a sector of zeros matches on any disc. Another disc is refused with exit code 3 and nothing is written. Then the disc is measured as `rip` measures it, with the same `--dpm-speed`, `--dpm-resolution` and `--dpm-passes`, and `archival/<name>.dpm.json` is written beside the cue sheet. An existing one is kept unless `--replace` is given, and even then a refused measurement does not replace an accepted one: the command exits 1 and the record it prints has `file` null. The record (printed as JSON, and in the file) has `trigger` `disc-archiver dpm was run`, `file` named relative to the cue sheet, and `separate`: the archiver version that measured and `sameDisc`, what the check compared (`tracks`, `leadOut`, `assumedGaps` with each assumed session gap and the one the drive gave, `sectorsCompared`, `sectorsBlank` for the matching sectors of zeros among them, `sectorsNotRead`). The rip's manifest is left as it was; `convert` of the cue sheet then takes the measurement into the `mds` copy and the new manifest's `source.dpm.measurement`. Exit codes: `0` measured, `1` refused or failed, `3` another disc.
+`disc-archiver dpm --drive E: --input "<folder>/archival/<name>.cue"` measures a disc dumped before: one ripped with `--dpm never`, one whose measurement was refused or skipped on a busy computer, or one to measure again in a drive that reads it better, such as a scratched disc in a drive that copes with scratches better than the one that dumped it. Before timing anything it checks that the disc in the drive is the dumped one. The drive's table of contents has to list the dump's tracks (number, data or audio, INDEX 01 address) and the dump's lead-out. Where the dump only assumed the gap before a later session (a cue sheet whose later session opens with audio), that session's addresses and the lead-out after it are compared from where the drive puts the session's first track, which has to leave at least the standard gap. Then the user data of the primary volume descriptor and of 24 sectors spread over the first data track has to equal the dump's. A sector the dump or the drive could not read is left out, as is one the dump kept with a data error (its recorded EDC fails). At least 8 matching sectors have to hold more than zeros, since a sector of zeros matches on any disc. Another disc is refused with exit code 3 and nothing is written. Then the disc is measured as `rip` measures it, with the same `--dpm-speed`, `--dpm-resolution` and `--dpm-passes`, and `archival/<name>.dpm.json` is written beside the cue sheet. An existing one is kept unless `--replace` is given, and even then a refused measurement does not replace an accepted one: the command exits 1 and the record it prints has `file` null. The record (printed as JSON, and in the file) has `trigger` `disc-archiver dpm was run`, `file` named relative to the cue sheet, and `separate`: the archiver version that measured and `sameDisc`, what the check compared (`tracks`, `leadOut`, `assumedGaps` with each assumed session gap and the one the drive gave, `sectorsCompared`, `sectorsBlank` for the matching sectors of zeros among them, `sectorsNotRead`). The rip's manifest is left as it was; `convert` of the cue sheet then takes the measurement into the `mds` copy and the new manifest's `source.dpm.measurement`. Exit codes: `0` measured, `1` refused, skipped on a busy computer or failed, `3` another disc.
 
 The measurement has been tested against a simulated drive only. Compare it with Alcohol 120%'s
 DPM of the same disc where you can.
@@ -575,7 +582,8 @@ folder, and press **Make the copy**. The formats the profile recommends are tick
 a reference copy** ticks the reference formats instead and, for a drive, chooses redumper; both
 stay chosen when the profile or the source changes, until you choose another backend or **Use the
 recommended formats**. **Redump DAT**, under the folder, takes a DAT you downloaded, as `--dat`
-does.
+does. The tick box under the drive measures [DPM](#data-positions-dpm) on a busy computer, as
+`--dpm-force` does, and the closing message says whether DPM was measured.
 
 ### The command
 
@@ -618,8 +626,8 @@ CD; anything else is refused with the reason ([ADR 0047](../../docs/decisions/00
 for example `--backend-arg=--retries=20` for redumper, and `--no-download` keeps it from
 downloading redumper. `rip --read-offset <samples>` corrects a cdrdao dump's audio by the drive's
 read offset; it needs `--backend cdrdao` and is refused with any other backend, since redumper
-corrects the offset itself. `rip --dpm`, `--dpm-speed`, `--dpm-resolution` and `--dpm-passes`
-control the [DPM measurement](#data-positions-dpm), and `rip --qseek` and `--qseek-repeats` the
+corrects the offset itself. `rip --dpm`, `--dpm-speed`, `--dpm-resolution`, `--dpm-passes` and
+`--dpm-force` control the [DPM measurement](#data-positions-dpm), and `rip --qseek` and `--qseek-repeats` the
 [Q timing](#q-timing). `rip --refine-subchannel N` has redumper read the sectors whose subchannel
 Q failed its CRC again, and `convert --subchannel-from` merges the subchannel of several dumps of a
 disc (see [Reading failed Q frames again](#reading-failed-q-frames-again)). `check` prints the copy's fingerprint as JSON, with the profile's
@@ -825,7 +833,9 @@ My Game/
   - `measured`: accepted, and held by the `mds` copy when the formats include one. With `drive` (the drive's inquiry), `requestedSpeed`, `startSector` (the data track's INDEX 01), `resolution`, `passes`, `entries`, `file` (the `.dpm.json`, relative to the output folder), `warnings` and `statistics`: `measuredSpeed` (from the sector time the calibrations found), `rotationPeriodMs` (`min` and `max`), `sectorsPerTurn` (median of the first and last tenth of the steps, `min` and `max`), `jitter` (`median` and `p95` disagreement between passes in 1/256 of a turn, null after one pass), `timedReads`, `cacheHits`, `remeasuredSteps`, `interpolatedSteps`, `calibrations` and `calibrationAttempts`.
   - `refused`: the checks rejected it, and `reason` says which. The same fields, with the statistics gathered up to the refusal and no `entries`.
   - `unavailable`: it could not run, and `reason` says why: not on Windows, the drive could not be opened, or the disc has no data track.
-  - `skipped`: `--dpm never` kept a triggered measurement from running.
+  - `skipped`: `--dpm never`, or with `--dpm auto` a CPU that stayed busy, kept the measurement from running, and `reason` says which.
+
+  Where CPU use was sampled before the measurement, `hostLoad` holds the last sample: `averagePercent`, `limitPercent` and `samples`, how many were taken. It is null where it could not be sampled, and absent when the measurement ended before sampling.
 
   For `convert`, `dpm` is null, or `status` `fromSource` with `startSector`, `resolution` and `entries` when the source carries DPM data. A cue sheet with a `.dpm.json` beside it adds `measurement`, the `dpm` record of the rip or `disc-archiver dpm` run that wrote the file; when that measurement holds no data (it was `refused`), `status` is `notInSource` with only `measurement`, so the converted copy still records that it lacks DPM data a protection checks.
   `subchannel` is the [subchannel](#subchannel) file beside the cue sheet the copies were written

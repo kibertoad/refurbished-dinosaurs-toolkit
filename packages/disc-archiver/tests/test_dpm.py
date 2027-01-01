@@ -621,6 +621,39 @@ class PipelineTests(unittest.TestCase):
         self.assertIsNone(self.measure("auto", None))
         self.assertEqual(self.opened, [])
 
+    def test_auto_skips_measurement_when_the_host_stays_busy(self) -> None:
+        with mock.patch.object(pipeline, "_dpm_host_load", return_value=75) as load:
+            record = self.measure("auto", self.securom("4"))
+        assert record is not None
+        self.assertEqual(load.call_count, pipeline.DPM_LOAD_SAMPLES)
+        self.assertEqual(record["status"], "skipped")
+        self.assertIn("75%", record["reason"])
+        self.assertEqual(record["hostLoad"], {"averagePercent": 75, "limitPercent": 50, "samples": pipeline.DPM_LOAD_SAMPLES})
+        self.assertIsNone(self.disc.dpm)
+        self.assertFalse(dpm.sidecar_path(self.dump).exists())
+
+    def test_auto_waits_for_a_short_load_to_pass(self) -> None:
+        with mock.patch.object(pipeline, "_dpm_host_load", side_effect=[60, 50, 10]):
+            record = self.measure("auto", self.securom("4"))
+        assert record is not None
+        self.assertEqual(record["status"], "measured")
+        self.assertEqual(record["hostLoad"], {"averagePercent": 10, "limitPercent": 50, "samples": 3})
+
+    def test_always_measures_on_a_host_that_stays_busy(self) -> None:
+        with mock.patch.object(pipeline, "_dpm_host_load", return_value=75) as load:
+            record = self.measure("always", None)
+        assert record is not None
+        self.assertEqual(load.call_count, pipeline.DPM_LOAD_SAMPLES)
+        self.assertEqual(record["status"], "measured")
+        self.assertEqual(record["hostLoad"]["averagePercent"], 75)
+
+    def test_the_summary_says_when_the_copy_lacks_the_data(self) -> None:
+        skipped = {"trigger": "t", "status": "skipped", "reason": "host CPU averaged 75%"}
+        self.assertIsNone(pipeline.dpm_summary(None))
+        self.assertEqual(pipeline.dpm_summary({"status": "measured"}), "measured")
+        self.assertEqual(pipeline.dpm_summary(skipped), "skipped, so the copy has no DPM data: host CPU averaged 75%")
+        self.assertIn("host CPU", pipeline.dpm_summary({"status": "notInSource", "measurement": skipped}) or "")
+
     def test_auto_says_when_the_info_step_gave_no_result(self) -> None:
         printed: list[str] = []
         with mock.patch.object(pipeline, "open_dpm_drive", self.open_drive):
@@ -748,6 +781,23 @@ class ArchiveTests(unittest.TestCase):
         expected = {"status": "fromSource", "startSector": 0, "resolution": 10, "entries": 3, "measurement": record}
         self.assertEqual(again["source"]["dpm"], expected)  # type: ignore[index]
 
+    def test_a_rip_that_skipped_the_measurement_says_so_in_its_summary(self) -> None:
+        drive = FakeDrive(FakeDisc())
+        printed = io.StringIO()
+        with (
+            mock.patch.object(backends, "choose_backend", return_value=backends.backend_by_id("redumper")),
+            mock.patch.object(backends, "rip", side_effect=lambda backend, d, directory, name, log, extra: self.rip(directory, name)),
+            mock.patch.object(pipeline, "open_dpm_drive", return_value=(drive, drive.clock)),
+            mock.patch.object(pipeline, "_dpm_host_load", return_value=75),
+            redirect_stdout(printed),
+            redirect_stderr(io.StringIO()),
+        ):
+            code = cli.main(
+                ["rip", "--drive", "E:", "--output", str(self.dir / "out"), "--name", "Game", "--format", "mds", "--accept-personal-use"]
+            )
+        self.assertEqual(code, cli.EXIT_OK)
+        self.assertIn("dpm: skipped, so the copy has no DPM data: host CPU averaged 75%", printed.getvalue())
+
     def test_a_convert_keeps_a_refused_measurement(self) -> None:
         # A rip whose measurement was refused leaves a .dpm.json without data beside the dump; a
         # later convert of that dump still records that the copy lacks the data.
@@ -847,6 +897,20 @@ class SeparateMeasurementTests(unittest.TestCase):
         ):
             code = cli.main(["dpm", "--drive", "E:", "--input", str(self.sheet), *extra])
         return code, out.getvalue(), err.getvalue()
+
+    def test_standalone_skips_busy_host_unless_forced(self) -> None:
+        with mock.patch.object(pipeline, "_dpm_host_load", return_value=75):
+            code, out, err = self.run_command()
+            self.assertEqual(code, cli.EXIT_FAILED)
+            self.assertEqual(json.loads(out)["status"], "skipped")
+            self.assertIn("--dpm-force", err)
+            self.assertEqual(self.measured, [])
+            self.assertFalse(dpm.sidecar_path(self.sheet).exists())
+        with mock.patch.object(pipeline, "_dpm_host_load", return_value=75) as load:
+            code, out, err = self.run_command("--dpm-force")
+        self.assertEqual(load.call_count, 1)
+        self.assertEqual(code, cli.EXIT_OK, err)
+        self.assertEqual(json.loads(out)["status"], "measured")
 
     def test_the_dumped_disc_is_measured_and_convert_takes_the_measurement(self) -> None:
         code, out, err = self.run_command()

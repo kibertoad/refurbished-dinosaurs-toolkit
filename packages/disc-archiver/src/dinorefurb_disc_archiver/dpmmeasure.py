@@ -130,6 +130,7 @@ class Settings:
     passes: int = 2
     recalibrate_every: int = 20_000
     sweep: int = 64
+    force_host_load: bool = False
 
     def check(self) -> None:
         """:raises DiscError: a setting is outside what the measurement supports."""

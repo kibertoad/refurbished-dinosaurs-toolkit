@@ -55,7 +55,11 @@ established dumper the archiver runs can measure DPM.
    when more than 50 listed sectors are out of step (the count at which the rip warns), its
    reason says the subchannel was out of step. `always` measures any disc, for the
    protections redumper does not detect; `never` skips it and records that a trigger was skipped. The copy goes on whatever the
-   measurement's outcome.
+   measurement's outcome. Other work on the computer delays the timed reads, so system CPU use is
+   sampled first. At 50% or higher the archiver waits up to five minutes for it to fall. If it does
+   not, `auto` skips the measurement and `always` goes ahead, both recording the load.
+   `--dpm-force` goes ahead without waiting. The limit is a heuristic; the checks of decision 3
+   judge the measurement.
 5. Storage: the measurement and its details in `archival/<name>.dpm.json` beside the dump, the
    manifest's `source.dpm`, and an Alcohol 120% DPM block in the `mds` output and in a
    descriptor `bincue-split` writes beside its cue sheet. That descriptor names the split copy's
@@ -69,7 +73,7 @@ established dumper the archiver runs can measure DPM.
 7. `disc-archiver dpm` measures a disc dumped before, in any drive, and writes the `.dpm.json`
    beside the dump's cue sheet for `convert` to read. A disc can be dumped in one drive and
    measured in another that reads it better, and a rip made with `--dpm never` or whose
-   measurement was refused can be measured without dumping again. Since nothing ties the disc in
+   measurement was refused or skipped can be measured without dumping again. Since nothing ties the disc in
    the drive to the dump any more, the command first compares the drive's table of contents
    (tracks, their kind and INDEX 01 address, the lead-out) and the user data of the primary
    volume descriptor and 24 sectors spread over the first data track with the dump's, and refuses
