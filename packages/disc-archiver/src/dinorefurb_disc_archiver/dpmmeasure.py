@@ -38,7 +38,8 @@ from .dpm import UNITS_PER_TURN, Dpm
 from .tools import Log
 
 Clock = Callable[[], int]
-# Asked at each progress message while the disc is read: why to end the measurement, or None to go on.
+# Asked at each progress message and after each failed calibration attempt while the disc is read:
+# why to end the measurement, or None to go on.
 Stop = Callable[[], str | None]
 
 # CD geometry: the program area runs from a radius of about 23 mm to 58 mm, and a sector is
@@ -292,9 +293,14 @@ class _Measurement:
     def _progress(self, message: str) -> None:
         """Log a progress message, then end the measurement when ``stop`` gives a reason to."""
         self.log(message)
+        self._check_stop()
+
+    def _check_stop(self, problem: str = "") -> None:
+        """End the measurement when ``stop`` gives a reason to. ``problem`` is what had already gone
+        wrong, kept in the reason."""
         reason = self.stop() if self.stop is not None else None
         if reason is not None:
-            raise _Interrupted(reason)
+            raise _Interrupted(f"{reason} ({problem})" if problem else reason)
 
     # Reads
 
@@ -381,7 +387,13 @@ class _Measurement:
 
     def _calibrate(self, lba: int) -> Calibration:
         reasons: list[_Rejection] = []
+
+        def problem() -> str:
+            return f"the rotation could not be calibrated at sector {lba}: {_joined(reasons)}"
+
         for attempt in range(CALIBRATION_ATTEMPTS):
+            if reasons:
+                self._check_stop(problem())
             at = min(lba + attempt * self.settings.sweep * 2, self.end - self.settings.sweep - 1)
             self.calibration_attempts += 1
             first, first_times = self._sweep(at)
@@ -407,7 +419,9 @@ class _Measurement:
             self.cache_floor = floor if not self.cache_floor else min(self.cache_floor, floor)
             # A sweep times the turns around its middle.
             return Calibration(at + self.settings.sweep // 2, (p1 + p2) / 2, (s1 + s2) / 2)
-        raise _Refused(f"the rotation could not be calibrated at sector {lba}: {_joined(reasons)}")
+        # What failed the calibration may be what ``stop`` watches for, such as host load.
+        self._check_stop(problem())
+        raise _Refused(problem())
 
     def _reject(self, lba: int, reason: _Rejection, times: list[int]) -> None:
         self.rejected_sweeps.append({"lba": lba, "reason": str(reason), "timesNs": times})
@@ -672,9 +686,9 @@ def measure(
 
     The result's ``dpm`` is None when the measurement was refused; its ``record`` then says why.
     A failing read leaves its step to the other passes and to reading it again. ``stop`` is asked
-    after each progress message whether to end the measurement. When it gives a reason, the result
-    is refused for it, with ``interrupted`` set and the record and details gathered so far. It is
-    not asked once the passes are over, so a completed measurement is never discarded for it.
+    after each progress message and each failed calibration attempt whether to end the measurement.
+    When it gives a reason, the result is refused for it, with ``interrupted`` set and the record
+    and details gathered so far. It is not asked once the passes are over, so a completed measurement is never discarded for it.
     """
     settings.check()
     record: dict[str, object] = {

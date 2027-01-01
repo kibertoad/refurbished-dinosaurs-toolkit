@@ -641,6 +641,41 @@ class PipelineTests(unittest.TestCase):
         """A ``stop`` that ends the measurement at its ``message_number``-th progress message."""
         return mock.Mock(side_effect=[None] * (message_number - 1) + ["busy"])
 
+    def fail_calibrations(self, count: int):  # type: ignore[no-untyped-def]
+        """Make the first ``count`` calibration sweeps fail, as host load or a bad drive does."""
+        real = dpmmeasure._Measurement._sweep
+        left = [count]
+
+        def sweep(measurement, lba):  # type: ignore[no-untyped-def]
+            if left[0]:
+                left[0] -= 1
+                return dpmmeasure._Rejection("the sweep failed"), [1]
+            return real(measurement, lba)
+
+        return mock.patch.object(dpmmeasure._Measurement, "_sweep", sweep)
+
+    def test_load_that_breaks_a_calibration_restarts_the_measurement(self) -> None:
+        # Two messages come before the first calibration, then a check after each failed attempt.
+        for failed in range(1, dpmmeasure.CALIBRATION_ATTEMPTS + 1):
+            with self.subTest(failed=failed), self.fail_calibrations(failed):
+                stop = self.stop_at(2 + failed)
+                record = self.measure_under_load([stop, lambda: None], [5, 10])
+                self.assertEqual(stop.call_count, 2 + failed)
+                self.assertEqual((record["status"], record["hostLoadRestarts"]), ("measured", 1))
+
+    def test_load_that_breaks_the_second_calibration_keeps_the_calibration_problem(self) -> None:
+        with self.fail_calibrations(dpmmeasure.CALIBRATION_ATTEMPTS):
+            record = self.measure_under_load([self.stop_at(1), self.stop_at(5)], [5, 10])
+        self.assertEqual((record["status"], record["hostLoadRestarts"]), ("refused", 1))
+        self.assertIn("busy (the rotation could not be calibrated at sector 0: the sweep failed)", record["reason"])
+
+    def test_a_calibration_that_fails_without_load_is_refused_for_its_own_reason(self) -> None:
+        with self.fail_calibrations(dpmmeasure.CALIBRATION_ATTEMPTS):
+            record = self.measure_under_load([lambda: None], [5])
+        self.assertEqual(record["status"], "refused")
+        self.assertEqual(record["reason"], "the rotation could not be calibrated at sector 0: the sweep failed")
+        self.assertNotIn("hostLoadRestarts", record)
+
     def test_runtime_load_restarts_once_and_records_the_last_host_load(self) -> None:
         record = self.measure_under_load([self.stop_at(2), lambda: None], [75, 20], force=True)
         self.assertEqual((record["status"], record["hostLoadRestarts"]), ("measured", 1))

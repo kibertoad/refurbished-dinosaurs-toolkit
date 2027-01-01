@@ -363,7 +363,9 @@ With `--dpm-retry-on-load`, two consecutive checkpoint windows of at least 30 se
 limit and restarts from calibration once. If the computer stays busy for five minutes, or its CPU
 use cannot be sampled, the measurement is skipped and no `.dpm.json` is written, also with
 `--dpm always` or `--dpm-force`. If load stops the second attempt too, the measurement is refused,
-and its file keeps what that attempt measured. Load is not checked once the passes are over, so a
+and its file keeps what that attempt measured. Load is checked after each failed calibration
+attempt too, so a calibration that fails during such load restarts the measurement. One that fails
+before load has lasted two windows is refused without a restart. Load is not checked once the passes are over, so a
 completed measurement is judged by its quality checks alone. During each pass, the log reports attempted reads, the last sector and
 the number of read failures roughly every 30 seconds as drive calls return. It runs on Windows
 only, through SCSI pass-through, with the drive the
