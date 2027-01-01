@@ -579,6 +579,51 @@ class MeasurementTests(unittest.TestCase):
 
 
 class PipelineTests(unittest.TestCase):
+    def test_runtime_load_requires_two_consecutive_full_busy_windows(self) -> None:
+        messages: list[str] = []
+        with (
+            mock.patch.object(
+                pipeline, "_dpm_cpu_times",
+                side_effect=[(0, 0, 0), (10, 100, 0), (90, 200, 0), (100, 300, 0), (110, 400, 0)],
+            ),
+            mock.patch.object(pipeline.time, "monotonic", side_effect=[0, 30, 60, 90, 120]),
+        ):
+            log = pipeline._dpm_progress_logger(FakeDrive(FakeDisc()), messages.append, retry_on_load=True)
+            for _ in range(3):
+                log("DPM: progress")
+            with self.assertRaises(pipeline._DpmSustainedLoad):
+                log("DPM: progress")
+        self.assertEqual(len(messages), 4)
+
+    def test_runtime_load_restarts_once_and_refuses_a_second_interruption(self) -> None:
+        drive = FakeDrive(FakeDisc())
+        track = Track(1, "MODE1", "raw", 0, True, 30_000, Path("Synth.bin"), 0)
+        settings = Settings(retry_on_host_load=True)
+        with (
+            mock.patch.object(dpmmeasure, "measure", side_effect=pipeline._DpmSustainedLoad("busy")) as measure_run,
+            mock.patch.object(pipeline, "_dpm_load_gate", return_value=({"averagePercent": 10}, None)) as gate,
+        ):
+            result = pipeline._time_reads(drive, drive.clock, track, "test", settings, silent_log)
+        self.assertIsNone(result.dpm)
+        self.assertEqual(result.record["status"], "refused")
+        self.assertEqual(result.record["hostLoadRestarts"], 1)
+        self.assertEqual(measure_run.call_count, 2)
+        gate.assert_called_once()
+
+    def test_runtime_load_returns_the_fresh_measurement_after_a_restart(self) -> None:
+        drive = FakeDrive(FakeDisc())
+        track = Track(1, "MODE1", "raw", 0, True, 30_000, Path("Synth.bin"), 0)
+        settings = Settings(retry_on_host_load=True)
+        completed = dpmmeasure.measure(drive, drive.clock, 0, 30_000, settings, silent_log)
+        self.assertIsNotNone(completed.dpm)
+        with (
+            mock.patch.object(dpmmeasure, "measure", side_effect=[pipeline._DpmSustainedLoad("busy"), completed]),
+            mock.patch.object(pipeline, "_dpm_load_gate", return_value=({"averagePercent": 10}, None)),
+        ):
+            result = pipeline._time_reads(drive, drive.clock, track, "test", settings, silent_log)
+        self.assertIs(result.dpm, completed.dpm)
+        self.assertEqual(result.record["hostLoadRestarts"], 1)
+
     def test_measurement_progress_reports_cpu_use_between_checkpoints(self) -> None:
         messages: list[str] = []
         with mock.patch.object(

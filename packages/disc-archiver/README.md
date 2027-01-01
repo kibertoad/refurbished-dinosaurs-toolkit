@@ -357,8 +357,11 @@ under the drive in the window. Calibration and quality checks still apply.
 The measurement takes several minutes. Leave the computer idle meanwhile. The log names each
 calibration location and its starting sector before
 reading it. Calibration and pass messages include average system CPU use since the previous
-checkpoint when Windows supplies the counters. These samples are diagnostic, and a busy
-checkpoint does not stop a measurement. During each pass, the log reports attempted reads, the last sector and
+checkpoint when Windows supplies the counters. By default these samples are diagnostic.
+With `--dpm-retry-on-load`, two consecutive checkpoint windows of at least 30 seconds averaging
+80% CPU use or more stop the attempt. The tool waits for CPU use to fall below the preflight
+limit and restarts from calibration once. If the host stays busy or the second attempt is
+interrupted, no partial measurement is accepted. During each pass, the log reports attempted reads, the last sector and
 the number of read failures roughly every 30 seconds as drive calls return. It runs on Windows
 only, through SCSI pass-through, with the drive the
 dump was made in, or later in any drive with `disc-archiver dpm` (below).

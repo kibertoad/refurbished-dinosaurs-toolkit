@@ -1697,14 +1697,25 @@ def _dpm_host_load(handle: dpmmeasure.CheckedDrive) -> float | None:
     return _dpm_cpu_percent(start, end) if end is not None else None
 
 
-def _dpm_progress_logger(handle: dpmmeasure.Drive, log: Log) -> Log:
+DPM_RETRY_LOAD_LIMIT = 80
+DPM_RETRY_LOAD_WINDOW = 30
+
+
+class _DpmSustainedLoad(Exception):
+    """Two consecutive host-load windows exceeded the runtime retry threshold."""
+
+
+def _dpm_progress_logger(handle: dpmmeasure.Drive, log: Log, retry_on_load: bool = False) -> Log:
     """Annotate existing measurement messages with CPU use since the last checkpoint."""
     previous = _dpm_cpu_times(handle)
     if previous is None:
         return log
+    window_start = previous
+    window_time = time.monotonic() if retry_on_load else 0.0
+    busy_windows = 0
 
     def report(message: str) -> None:
-        nonlocal previous
+        nonlocal previous, window_start, window_time, busy_windows
         current = _dpm_cpu_times(handle)
         if current is not None and previous is not None:
             load = _dpm_cpu_percent(previous, current)
@@ -1712,6 +1723,20 @@ def _dpm_progress_logger(handle: dpmmeasure.Drive, log: Log) -> Log:
                 message += f" (host CPU {load:.0f}% since previous checkpoint)"
         previous = current
         log(message)
+        if retry_on_load:
+            now = time.monotonic()
+            if current is None or window_start is None:
+                busy_windows = 0
+                window_start, window_time = current, now
+            elif now - window_time >= DPM_RETRY_LOAD_WINDOW:
+                load = _dpm_cpu_percent(window_start, current)
+                busy_windows = busy_windows + 1 if load is not None and load >= DPM_RETRY_LOAD_LIMIT else 0
+                window_start, window_time = current, now
+                if busy_windows == 2:
+                    raise _DpmSustainedLoad(
+                        f"host CPU averaged at least {DPM_RETRY_LOAD_LIMIT}% in two consecutive "
+                        f"windows of at least {DPM_RETRY_LOAD_WINDOW} seconds"
+                    )
 
     return report
 
@@ -1830,13 +1855,33 @@ def measure_dpm(
 
 
 def _time_reads(
-    handle: dpmmeasure.Drive, clock: Clock, track: Track, cause: str, settings: dpmmeasure.Settings, log: Log
+    handle: dpmmeasure.CheckedDrive, clock: Clock, track: Track, cause: str, settings: dpmmeasure.Settings, log: Log
 ) -> dpmmeasure.Result:
     log(
         f"DPM: {cause}. Timing reads of the data track (sectors {track.index1} to {track.end - 1}) at {settings.speed}x "
         f"in {settings.passes} passes, which takes several minutes. Leave the computer idle meanwhile."
     )
-    return dpmmeasure.measure(handle, clock, track.index1, track.end, settings, _dpm_progress_logger(handle, log))
+    for attempt in range(2):
+        try:
+            result = dpmmeasure.measure(
+                handle, clock, track.index1, track.end, settings,
+                _dpm_progress_logger(handle, log, settings.retry_on_host_load),
+            )
+        except _DpmSustainedLoad as error:
+            log(f"DPM: stopped the measurement because {error}.")
+            if attempt:
+                reason = "sustained host CPU load returned after the one allowed restart"
+                return dpmmeasure.Result(None, {"status": "refused", "reason": reason, "hostLoadRestarts": 1})
+            load, busy = _dpm_load_gate(handle, replace(settings, force_host_load=False), log)
+            if busy or load is None:
+                reason = busy or "host CPU load could not be verified before restarting"
+                return dpmmeasure.Result(None, {"status": "refused", "reason": reason, "hostLoadRestarts": 0})
+            log("DPM: restarting from calibration after host CPU load dropped.")
+        else:
+            if attempt:
+                result.record["hostLoadRestarts"] = attempt
+            return result
+    raise AssertionError("DPM retry loop ended without a result")
 
 
 def _close(handle: object) -> None:

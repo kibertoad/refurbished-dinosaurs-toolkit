@@ -94,6 +94,9 @@ def _parser() -> argparse.ArgumentParser:
         )
 
     def dpm_settings(sub: argparse.ArgumentParser) -> None:
+        sub.add_argument(
+            "--dpm-retry-on-load", action="store_true", help="restart DPM once after sustained high CPU use",
+        )
         sub.add_argument("--dpm-force", action="store_true", help="measure DPM at once even when the host CPU is busy, without waiting for it to be idle")
         sub.add_argument("--dpm-speed", type=int, default=Settings.speed, metavar="X", help="read speed of the DPM measurement, 1 to 16 (default 4)")
         sub.add_argument(
@@ -363,6 +366,7 @@ def _settings(arguments: argparse.Namespace) -> Settings:
     return Settings(
         speed=arguments.dpm_speed, resolution=arguments.dpm_resolution, passes=arguments.dpm_passes,
         force_host_load=arguments.dpm_force,
+        retry_on_host_load=arguments.dpm_retry_on_load,
     )
 
 
