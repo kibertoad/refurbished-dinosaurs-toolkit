@@ -846,7 +846,8 @@ My Game/
   `firstTrackPregapRead` is [what the drive found there](#what-the-drive-found-there). `status`
   `recorded` has the `origin` file it was read from, `track1Sectors` and `ranges`, as in the
   `.pregap.json`. `unknown` has the `reason`. Both have `safeDisc`, a note when redumper found
-  SafeDisc and the pregap's last second was not read whole, else null. It is null when the source has
+  SafeDisc and the pregap's last second was not read whole, else null (always for `convert`, whose
+  source has no `discAnalysis`). It is null when the source has
   neither redumper's files nor a `.pregap.json` (always for cdrdao and the data track copy).
   `qSeek` is the [Q timing](#q-timing). It is null for a rip whose dump has no subchannel read
   from the disc, and for a `convert` whose source has no `.qseek.json` beside it. Otherwise it

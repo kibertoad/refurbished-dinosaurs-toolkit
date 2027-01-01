@@ -162,6 +162,24 @@ class DumpTests(unittest.TestCase):
         write_dump(self.sheet, lambda lba: (bytes(2352), GOOD) if lba < -1 else empty(lba), start=-151)
         self.assertEqual(self.ranges(), [(-150, -2, "notRead"), (-1, -1, "empty")])
 
+    def test_a_sector_partly_made_of_such_zeros_is_not_read(self) -> None:
+        # Reads below LBA -75 give zeros. Each covers samples up to 6 before its sector's end.
+        for offset, last in ((0, -76), (-12, -75)):
+            base = -150 * DUMP_SAMPLES + offset
+            zeros = (-75 * DUMP_SAMPLES - READ_OFFSET - base) * 4
+            whole = bytes(zeros) + b"".join(mode1(lba) for lba in range(-150, 0))[zeros:]
+            write_dump(self.sheet, lambda lba, whole=whole: (whole[(lba + 150) * 2352 :][:2352], GOOD), offset=offset, start=-152)
+            self.assertEqual(self.ranges(), [(-150, last, "notRead"), (last + 1, -1, "empty")])
+
+    def test_a_run_that_did_not_dump_is_not_the_dumps(self) -> None:
+        dump = redumper_log(pregap_start=START, write_offset=0)
+        # redumper logs the drive and then stops: "dump already exists".
+        refused = redumper_log(pregap_start=-150).split("*** DUMP")[0] + "*** DUMP (time check: 0s)\n\nerror: dump already exists\n"
+        split = "=== 2026-01-03 03:04:05 ====\n\narguments: split\n\ndisc write offset: +0\n"
+        for log in (dump + refused, dump + refused + split):
+            write_dump(self.sheet, lambda lba: (bytes(2352), SKIP), log=log)
+            self.assertEqual(self.ranges(), [(-150, -136, "notRead"), (-135, -1, "failed")])
+
     def test_zeros_nothing_was_read_into_are_failed_or_not_read(self) -> None:
         write_dump(self.sheet, lambda lba: (bytes(2352), SKIP))
         self.assertEqual(self.ranges(), [(-150, -136, "notRead"), (-135, -1, "failed")])
@@ -212,7 +230,7 @@ class DumpTests(unittest.TestCase):
         write_dump(self.sheet, log=redumper_log(pregap_start=START))
         self.assert_unknown("gives no disc write offset")
         write_dump(self.sheet, log="nothing")
-        self.assert_unknown("does not show the drive configuration")
+        self.assert_unknown("does not show a dump and the drive configuration")
         # Sector 0 is not at the offset the log gives, so nor are the others.
         write_dump(self.sheet, log=redumper_log(pregap_start=START, write_offset=30))
         self.assert_unknown("sector 0 is not where the disc write offset 30")
@@ -476,6 +494,27 @@ class CopyTests(unittest.TestCase):
         self.assertEqual((code, entry["status"]), (EXIT_OK, "unknown"))
         self.assertIn("Game.state is not beside the dump", entry["reason"])
         self.assertEqual((self.rip_dir / MANIFEST_NAME).read_bytes(), before)
+
+    def test_backfill_replaces_an_unknown_record(self) -> None:
+        # The rip's log gave no write offset, and a later split logged it.
+        self.rip(lambda sheet: write_dump(sheet, log=redumper_log(pregap_start=START)))
+        log = self.rip_dir / "archival" / "Game.log"
+        log.write_text(log.read_text(encoding="utf-8") + "\ndisc write offset: +0\n", encoding="utf-8")
+        code, entry, err = self.backfill("--add", "--accept-personal-use")
+        self.assertEqual((code, entry["result"]), (EXIT_OK, "added"), err)
+        after = json.loads((self.rip_dir / MANIFEST_NAME).read_text(encoding="utf-8"))
+        self.assertEqual(after["source"]["firstTrackPregapRead"]["status"], "recorded")
+        split = after["outputs"][0]
+        self.assertEqual(split["firstTrackPregapRead"]["file"], COPY)
+        self.assertEqual([f["path"] for f in split["files"]].count(COPY), 1)
+        self.assertEqual(self.backfill()[1]["status"], "complete")
+
+    def test_backfill_reports_a_rip_it_cannot_write(self) -> None:
+        self.rip()
+        self.make_older()
+        with mock.patch.object(backfillread, "_replace", side_effect=PermissionError("in use")):
+            code, entry, _ = self.backfill("--add", "--accept-personal-use")
+        self.assertEqual((code, entry["result"], entry["refusal"]), (EXIT_MISMATCH, "refused", "in use"))
 
     def test_a_failed_backfill_leaves_no_file(self) -> None:
         self.rip()

@@ -9,7 +9,7 @@ format, and what a reader does with it, is documented in ``docs/pregap-record.md
 redumper's files say it this way:
 
 - ``.state`` holds a byte per sample from LBA -45150 on: 0 for a sample no read returned, 1 for one
-  the drive flagged with a C2 error, and 2 to 4 for one returned without an error.
+  the drive flagged with a C2 error, and 2 to 4 for one returned without a reported error.
 - ``.scram`` holds the samples at the same positions, and zeros where nothing was written, so its
   zeros mean nothing without the state.
 - the log gives the drive's pre-gap start, the first LBA the dump asked for, its read offset and the
@@ -17,7 +17,8 @@ redumper's files say it this way:
 
 A drive can also return zeros for these sectors and report no error. So ``empty`` takes a whole
 data sector, with its sync pattern, its own address and a fitting EDC around the zeros, and zeros
-without one are ``notRead``.
+without one are ``notRead``. So is a sector half of which is such zeros: the sectors on the disc
+lie across two of the drive's reads unless the read and write offsets cancel out.
 """
 
 from __future__ import annotations
@@ -51,6 +52,9 @@ _SYNC = b"\x00" + b"\xff" * 10 + b"\x00"
 _STATE_SKIP = 0
 _STATE_LAST = 4
 _SAMPLES = dataerrors.STATE_SAMPLES
+# redumper logs the disc's table of contents once a dump has replaced the files. A run it refused
+# ("dump already exists") or one that only ran another command on the drive does not.
+_DUMP_STARTED = re.compile(r"^disc TOC:", re.MULTILINE)
 _ARGUMENTS = re.compile(r"^arguments: (.*)$", re.MULTILINE)
 _WRITE_OFFSET = re.compile(r"^disc write offset: ([+-]?\d+)\s*$", re.MULTILINE)
 # What keeps a dump from asking for every sector from the drive's pre-gap start on.
@@ -178,7 +182,7 @@ def from_dump(sheet: Path, disc: Disc) -> PregapRead:
 
     Only the parts of the files that hold the pregap and sector 0 are read.
 
-    :raises PregapReadUnknown: a file is missing, the log does not say where the sectors lie, or
+    :raises PregapReadUnknown: a file is missing or cannot be read, the log does not say where the sectors lie, or
         sector 0 of a data track is not where it says.
     """
     from . import backends
@@ -187,11 +191,15 @@ def from_dump(sheet: Path, disc: Disc) -> PregapRead:
     missing = [p.name for p in (state_path, scram_path, log_path) if not p.is_file()]
     if missing:
         raise PregapReadUnknown(f"{' and '.join(missing)} {'is' if len(missing) == 1 else 'are'} not beside the dump")
-    text = log_path.read_text(encoding="utf-8", errors="replace")
-    run = backends.redumper_last_run(text)
-    drive = backends.redumper_drive(text)
+    try:
+        text = log_path.read_text(encoding="utf-8", errors="replace")
+    except OSError as error:
+        raise PregapReadUnknown(f"{log_path.name} cannot be read: {error}") from None
+    dumps = [r for r in dataerrors.runs(text) if _DUMP_STARTED.search(r) and backends.redumper_last_run(r)]
+    run = dumps[-1] if dumps else ""
+    drive = backends.redumper_drive(run)
     if drive is None:
-        raise PregapReadUnknown(f"{log_path.name} does not show the drive configuration redumper read with")
+        raise PregapReadUnknown(f"{log_path.name} does not show a dump and the drive configuration redumper read with")
     # A dump replaces the files, so what runs before it logged is not about them. A later split or
     # refine run logs the offset again.
     offsets = _WRITE_OFFSET.findall(text[text.rindex(run) :])
@@ -202,6 +210,8 @@ def from_dump(sheet: Path, disc: Disc) -> PregapRead:
     all_asked = arguments is not None and not _NOT_ALL_ASKED.search(arguments.group(1)) and "forced stop" not in run
     # The first sample the dump asked for, on the files' sample grid with LBA 0 at 0.
     asked = int(drive["pregapStart"]) * _SAMPLES - int(drive["readOffset"]) if all_asked else None  # type: ignore[call-overload]
+    # Where in each sector the samples of the drive's next read begin.
+    split = -(offset + int(drive["readOffset"])) % _SAMPLES  # type: ignore[call-overload]
     count = LAST - FIRST + 2  # The pregap and sector 0.
     position = (FIRST - dataerrors.STATE_FIRST_LBA) * _SAMPLES + offset
     if position < 0:
@@ -224,16 +234,19 @@ def from_dump(sheet: Path, disc: Disc) -> PregapRead:
         elif dataerrors.STATE_C2 in state:
             kinds.append(DAMAGED)
         else:
-            kinds.append(_data_sector(raw, lba) if is_data else DATA if any(raw) else NOT_READ)
+            kinds.append(_data_sector(raw, lba, split) if is_data else DATA if any(raw) else NOT_READ)
     if is_data and not _addressed(dataerrors.unscramble(samples[-RAW_SECTOR:]), 0):
         raise PregapReadUnknown(f"sector 0 is not where the disc write offset {offset} in {log_path.name} puts it in {scram_path.name}")
     return PregapRead(_ranges(kinds[:-1]), disc.tracks[0].length, state_path.name)
 
 
 def _read(path: Path, position: int, size: int) -> bytes:
-    with path.open("rb") as handle:
-        handle.seek(position)
-        data = handle.read(size)
+    try:
+        with path.open("rb") as handle:
+            handle.seek(position)
+            data = handle.read(size)
+    except OSError as error:
+        raise PregapReadUnknown(f"{path.name} cannot be read: {error}") from None
     if len(data) != size:
         raise PregapReadUnknown(f"{path.name} ends before the end of sector 0")
     return data
@@ -257,11 +270,18 @@ def _addressed(sector: bytes, lba: int) -> bool:
     return sector[:12] == _SYNC and sector[12:15] == bytes((n // 10 << 4) | n % 10 for n in fields)
 
 
-def _data_sector(raw: bytes, lba: int) -> str:
-    """What a sector of a data track, returned without an error and still scrambled, holds."""
-    if not any(raw):
-        # No sector of a data track is all zeros: the drive made them up.
-        return NOT_READ
+def _data_sector(raw: bytes, lba: int, split: int) -> str:
+    """What a sector of a data track, returned without an error and still scrambled, holds. Its
+    samples from ``split`` on came from a later read than those before."""
+    found = _judge(raw, lba)
+    # No part of a scrambled sector is all zeros, so the drive made up what one read gave.
+    if found == DAMAGED and not (any(raw[: split * 4]) and any(raw[split * 4 :])):
+        return DAMAGED if split == 0 and any(raw) else NOT_READ
+    return found
+
+
+def _judge(raw: bytes, lba: int) -> str:
+    """What a scrambled sector of a data track holds by its own address and EDC."""
     sector = dataerrors.unscramble(raw)
     if not _addressed(sector, lba):
         return DAMAGED
@@ -274,7 +294,8 @@ def _data_sector(raw: bytes, lba: int) -> str:
     if mode != 2:
         return DAMAGED
     if body[:4] != body[4:8] or not any(body[:4]):
-        # Without a subheader it is not known to be a CD-ROM XA sector, so it has no EDC to check.
+        # Without two equal subheader copies it is not known to be a CD-ROM XA sector, so it has no
+        # EDC to check.
         return DATA
     if not dataerrors.edc_valid(sector):
         return DAMAGED

@@ -65,6 +65,8 @@ def inspect(folder: Path) -> Finding:
     """What ``folder``'s rip says the drive found in the first track's pregap (see :class:`Finding`)."""
     try:
         return _inspect(folder, _read(folder))
+    except OSError as error:
+        return Finding(folder, "problem", f"a file cannot be read: {error}")
     except _NotReference as reason:
         return Finding(folder, "notReference", str(reason))
     except DiscError as error:
@@ -195,6 +197,8 @@ def add(folder: Path, log: Log, *, dry_run: bool = False, now: Callable[[], date
             finding.copy.unlink(missing_ok=True)
         raise
     load_manifest(path)
+    if (after := inspect(folder)).status != "complete":
+        raise DiscError(f"{folder.name}: the record was added, and the rip is {after.status}: {after.reason}")
     for notice in notices:
         write_notice(notice.parent)
     log(f"{folder.name}: {'wrote' if writes else 'recorded'} {name} ({finding.read.describe()}) and added {', '.join(fields)}")

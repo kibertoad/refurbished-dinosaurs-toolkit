@@ -43,7 +43,9 @@ UTF-8 JSON, version 1:
 | `notRead` | not known to have been read. This says nothing about the disc. |
 
 `empty` never means raw bytes that are all zero. Some drives return zeros for these sectors without
-an error, also on a disc that holds data there. Those sectors are `notRead`. Audio sectors carry no
+an error, also on a disc that holds data there. Those sectors are `notRead`, and so is a sector partly
+made of such zeros. A mode 2 sector has an EDC to check only when its two subheader copies are equal and
+not zero. Another mode 2 sector that is not all zero counts as `data`. Audio sectors carry no
 address or EDC, so silence cannot be told from such zeros, and an audio track has no `empty` sectors.
 
 Most discs have some `notRead` sectors at the start, because many drives cannot read the first
@@ -69,7 +71,7 @@ only a part is `notRead` too.
 
 The archiver works it out from the `.state`, `.scram` and `.log` files that redumper leaves in
 `archival/`. `.state` has one byte per sample: 0 when no read returned the sample, 1 when the drive
-flagged a C2 error, and 2 to 4 when it returned the sample without one. The log gives the first LBA
+flagged a C2 error, and 2 to 4 when it returned the sample without a reported error. The log gives the first LBA
 the dump asked for, the drive's read offset and the disc's write offset. `failed` and `notRead` both
 have state 0, and the first LBA tells them apart. When the dump was limited with `--lba-start` or
 `--skip`, or was stopped, such sectors are all `notRead`.

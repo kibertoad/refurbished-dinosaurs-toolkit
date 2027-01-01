@@ -313,7 +313,7 @@ def _backfill_read(arguments: argparse.Namespace) -> int:
             continue
         try:
             added = backfillread.add(folder, _log, dry_run=arguments.dry_run)
-        except DiscError as error:
+        except (DiscError, OSError) as error:
             _log(f"error: {error}")
             entries.append({**finding.as_json(), "result": "refused", "refusal": str(error)})
             unsettled = True
