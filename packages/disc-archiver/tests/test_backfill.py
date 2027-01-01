@@ -55,9 +55,19 @@ def stand_in_rip(
         )
 
 
+def without_read(manifest: dict) -> dict:  # type: ignore[type-arg]
+    """``manifest`` without what the drive found in the pregap, which ``backfill-pregap-read`` adds
+    (see test_pregapread)."""
+    old = copy.deepcopy(manifest)
+    old["source"].pop("firstTrackPregapRead", None)
+    for output in old["outputs"]:
+        output.pop("firstTrackPregapRead", None)
+    return old
+
+
 def older(manifest: dict) -> dict:  # type: ignore[type-arg]
     """``manifest`` as an archiver before 4.16.0 wrote it: no trace of the pregap file."""
-    old = copy.deepcopy(manifest)
+    old = without_read(manifest)
     split = next(o for o in old["outputs"] if o["format"] == "bincue-split")
     split["files"] = [f for f in split["files"] if f["path"] != COPY]
     split["notes"] = [n for n in split["notes"] if not n.startswith("Game (Track 0).bin holds")]
@@ -87,7 +97,7 @@ class BackfillTests(unittest.TestCase):
         self.dat.write_text(dat_xml({"Game": roms}), encoding="utf-8")
         self.root = self.dir / "rips"
         self.rip = self.root / "Game (1999)"
-        self.current = stand_in_rip(self.rip, self.dat)
+        self.current = without_read(stand_in_rip(self.rip, self.dat))
         self.current_text = json.dumps(self.current, indent=2) + "\n"
         self.make_older()
 

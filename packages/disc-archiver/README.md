@@ -238,6 +238,53 @@ Each entry `--add` handles gets a `result`: `added`, `wouldAdd` (`--dry-run`) or
 `none` afterwards (or, in a folder of rips, `notReference`; without `--add`, before), `1` the
 input holds no rip, `2` usage error or notice not accepted, `3` otherwise.
 
+#### What the drive found there
+
+`(Track 0).bin` exists only when the drive read data before sector 0. So that an emulator can tell
+empty sectors from sectors that could not be read and sectors nobody asked for, `bincue-split` also
+holds `<name>.pregap.json`, which says for LBA -150 to -1 whether the drive read `data`, read the
+sectors as `empty`, returned them `damaged`, or `failed` to return them, and which are `notRead`.
+[The first track's pregap record](../../docs/pregap-record.md) documents the format and how a program
+reads it. The other formats have no place for it, and their notes say which copy holds it.
+
+A `rip` with redumper takes it from redumper's `.state`, `.scram` and `.log`. The manifest records
+it in `source.firstTrackPregapRead` and in the `bincue-split` output's `files` and
+`firstTrackPregapRead`. When the files do not say it, `source.firstTrackPregapRead` gives the reason
+and no file is written. When redumper found SafeDisc and the drive did not read every sector from LBA
+-75 to -1 well, the log and `source.firstTrackPregapRead.safeDisc` say so: another drive may read them.
+
+`convert` and `check` take the `.pregap.json` beside a cue sheet, or else redumper's files beside it.
+A file they cannot read, or whose `track1Sectors` is not the length of the sheet's track 1, is logged
+and not taken. `check` prints the record as `firstTrackPregapRead`, and with `--manifest` compares it
+with the manifest's.
+
+`backfill-pregap-read` adds the record to rips made before the archiver kept it, without the disc:
+
+```sh
+disc-archiver backfill-pregap-read --input "D:\Discs"                      # report only
+disc-archiver backfill-pregap-read --input "D:\Discs\My Game" --add --dry-run
+disc-archiver backfill-pregap-read --input "D:\Discs" --add --accept-personal-use
+```
+
+`--input`, `--add`, `--dry-run`, `result` and the way the manifest is changed are those of
+`backfill-pregap` above. It writes the `.pregap.json`, its `files` entry, notes and
+`verification.compared` item, and both `firstTrackPregapRead` fields, and appends to
+`inPlaceUpdates`. Each entry has the `folder`, `status`, `reason`, the `copy` in `bincue-split/`, the
+`record` and `safeDisc`. The `status` is one of:
+
+| Status | Meaning |
+|---|---|
+| `complete` | `bincue-split/` holds the record, and the manifest records the same. |
+| `missing` | redumper's files say what the drive found, and neither `bincue-split/` nor the manifest does. |
+| `notInManifest` | `bincue-split/` holds the record redumper's files give, and the manifest does not record it. |
+| `unknown` | Neither has it, and it cannot be worked out, as `reason` says: the manifest records no redumper dump from a drive, a file is missing, or the log does not say where the sectors lie. |
+| `problem` | Something `--add` refuses: `bincue-split/` holds another record than redumper's files or the manifest give, or the manifest records a file `bincue-split/` lacks. |
+| `notReference` | The manifest lists no `bincue-split` copy, or its cue sheet is not in `bincue-split/`. |
+
+Exit codes: `0` every rip is `complete` or `unknown` afterwards (or, in a folder of rips,
+`notReference`; without `--add`, before), `1` the input holds no rip, `2` usage error or notice not
+accepted, `3` otherwise.
+
 ### Drives redumper does not list
 
 redumper keeps a database of drives and how each returns a raw sector: the order of its data, C2 and subchannel blocks. A drive missing from it is read in the generic order, and a drive that returns its blocks in another order then reads as damaged in every sector: C2 errors throughout, an invalid subchannel everywhere, and a dump that takes hours. The archiver passes redumper `--auto-detect`, which reads one sector in each order and keeps the first whose subchannel checks out. redumper detects the order of every drive it reads in the generic way, which takes in the drives its database lists with the generic drive type (detection confirms or replaces their listed order), and leaves other drive types alone.
@@ -660,7 +707,8 @@ My Game/
     My Game.qseek.json  the Q timing (rip, when the subchannel has a zone, or disc-archiver qseek)
   bincue-split/  My Game.cue, My Game (Track N).bin, My Game.sub (the subchannel, when the
                  source has one), My Game (Track 0).bin (the first track's pregap before
-                 sector 0, when the source has one), My Game.mds (with DPM data),
+                 sector 0, when the source has one), My Game.pregap.json (what the drive
+                 found in that pregap, when it is known), My Game.mds (with DPM data),
                  PERSONAL-ARCHIVE-ONLY.txt
   bincue/        My Game.cue, My Game.bin, PERSONAL-ARCHIVE-ONLY.txt
   iso/           My Game.iso, PERSONAL-ARCHIVE-ONLY.txt
@@ -795,6 +843,11 @@ My Game/
   sheet the copies were written from: `file` (its name), `size`, `sectors` and `first` (the LBA of
   its first sector; the last is -1). It is null when there is none (always for cdrdao and the data
   track copy).
+  `firstTrackPregapRead` is [what the drive found there](#what-the-drive-found-there). `status`
+  `recorded` has the `origin` file it was read from, `track1Sectors` and `ranges`, as in the
+  `.pregap.json`. `unknown` has the `reason`. Both have `safeDisc`, a note when redumper found
+  SafeDisc and the pregap's last second was not read whole, else null. It is null when the source has
+  neither redumper's files nor a `.pregap.json` (always for cdrdao and the data track copy).
   `qSeek` is the [Q timing](#q-timing). It is null for a rip whose dump has no subchannel read
   from the disc, and for a `convert` whose source has no `.qseek.json` beside it. Otherwise it
   holds `status`:

@@ -9,7 +9,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import ccd, isofs, mds, nrg, pregap, tools
+from . import ccd, isofs, mds, nrg, pregap, pregapread, tools
 from .cue import CueFile, opening_address, render_cue, write_cue
 from .disc import COOKED_SECTOR, RAW_SECTOR, Disc, DiscError, NotDataSector, Track, block_data, describe_ranges, session_gap
 from .subchannel import SUB_SUFFIX
@@ -192,6 +192,9 @@ class Output:
     # (``file``), the ``sectors`` it holds, the ``first`` LBA (it ends at -1) and the ``origin``
     # file it was copied from. None when the source has no such file.
     pregap: dict[str, object] | None = None
+    # For bincue-split: the ``.pregap.json`` saying what the drive found in that pregap (see
+    # ``pregapread``). None when the source does not say.
+    pregap_read: Path | None = None
 
     @property
     def descriptor(self) -> Path | None:
@@ -327,6 +330,12 @@ def write_bincue_split(disc: Disc, directory: Path, name: str) -> Output:
         written.append(copy)
         lead = {"file": copy, "sectors": source.sectors, "first": -source.sectors, "origin": source.path.name}
         notes.append(pregap.copy_note(copy.name, source.path.name, source.sectors))
+    lead_read = None
+    if disc.pregap_read is not None:
+        lead_read = pregapread.sidecar_path(sheet)
+        disc.pregap_read.write(lead_read)
+        written.append(lead_read)
+        notes.append(pregapread.copy_note(lead_read.name, disc.pregap_read))
     if disc.dpm is not None:
         if len(disc.sessions) == 1:
             written.append(mds.write_descriptor(disc, directory / f"{name}.mds", placements))
@@ -342,7 +351,7 @@ def write_bincue_split(disc: Disc, directory: Path, name: str) -> Output:
                 "The disc has DPM data, but no .mds descriptor was written beside the cue sheet: the archiver's "
                 "descriptors hold one session, and the disc has several."
             )
-    return Output("bincue-split", directory, sheet, written, notes, subchannel=record, pregap=lead)
+    return Output("bincue-split", directory, sheet, written, notes, subchannel=record, pregap=lead, pregap_read=lead_read)
 
 
 def write_bincue(disc: Disc, directory: Path, name: str) -> Output:

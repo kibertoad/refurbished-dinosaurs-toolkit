@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from .dpm import Dpm
     from .pregap import PregapFile
+    from .pregapread import PregapRead
     from .subchannel import SubchannelFile
 
 RAW_SECTOR = 2352
@@ -433,6 +434,11 @@ class Disc:
     # The first track's pregap before sector 0, from a ``(Track 0).bin`` beside a cue sheet (see
     # ``pregap``). Only ``bincue-split`` holds it.
     first_track_pregap: PregapFile | None = None
+    # What the drive found in that pregap, sector by sector, from a ``.pregap.json`` or redumper's
+    # files beside a cue sheet (see ``pregapread``). Only ``bincue-split`` holds it.
+    pregap_read: PregapRead | None = None
+    # Why redumper's files beside the cue sheet do not say it, when they do not.
+    pregap_read_problem: str | None = None
 
     def __post_init__(self) -> None:
         if not self.tracks:
