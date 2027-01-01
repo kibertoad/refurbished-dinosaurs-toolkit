@@ -93,6 +93,7 @@ def _parser() -> argparse.ArgumentParser:
         )
 
     def dpm_settings(sub: argparse.ArgumentParser) -> None:
+        sub.add_argument("--dpm-force", action="store_true", help="measure DPM even when the host CPU is busy")
         sub.add_argument("--dpm-speed", type=int, default=Settings.speed, metavar="X", help="read speed of the DPM measurement, 1 to 16 (default 4)")
         sub.add_argument(
             "--dpm-resolution", type=int, default=Settings.resolution, metavar="SECTORS", help="sectors between DPM entries (default 50)"
@@ -358,7 +359,10 @@ def _backfill(arguments: argparse.Namespace) -> int:
 
 
 def _settings(arguments: argparse.Namespace) -> Settings:
-    return Settings(speed=arguments.dpm_speed, resolution=arguments.dpm_resolution, passes=arguments.dpm_passes)
+    return Settings(
+        speed=arguments.dpm_speed, resolution=arguments.dpm_resolution, passes=arguments.dpm_passes,
+        force_host_load=arguments.dpm_force,
+    )
 
 
 def _dpm(arguments: argparse.Namespace) -> int:

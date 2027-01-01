@@ -621,6 +621,15 @@ class PipelineTests(unittest.TestCase):
         self.assertIsNone(self.measure("auto", None))
         self.assertEqual(self.opened, [])
 
+    def test_auto_skips_measurement_when_the_host_is_busy(self) -> None:
+        with mock.patch.object(pipeline, "_dpm_host_load", return_value=75):
+            record = self.measure("auto", self.securom("4"))
+        assert record is not None
+        self.assertEqual(record["status"], "skipped")
+        self.assertIn("75%", record["reason"])
+        self.assertIsNone(self.disc.dpm)
+        self.assertFalse(dpm.sidecar_path(self.dump).exists())
+
     def test_auto_says_when_the_info_step_gave_no_result(self) -> None:
         printed: list[str] = []
         with mock.patch.object(pipeline, "open_dpm_drive", self.open_drive):
@@ -847,6 +856,18 @@ class SeparateMeasurementTests(unittest.TestCase):
         ):
             code = cli.main(["dpm", "--drive", "E:", "--input", str(self.sheet), *extra])
         return code, out.getvalue(), err.getvalue()
+
+    def test_standalone_skips_busy_host_unless_forced(self) -> None:
+        with mock.patch.object(pipeline, "_dpm_host_load", return_value=75):
+            code, out, err = self.run_command()
+            self.assertEqual(code, cli.EXIT_FAILED)
+            self.assertEqual(json.loads(out)["status"], "skipped")
+            self.assertIn("--dpm-force", err)
+            self.assertEqual(self.measured, [])
+            self.assertFalse(dpm.sidecar_path(self.sheet).exists())
+            code, out, err = self.run_command("--dpm-force")
+        self.assertEqual(code, cli.EXIT_OK, err)
+        self.assertEqual(json.loads(out)["status"], "measured")
 
     def test_the_dumped_disc_is_measured_and_convert_takes_the_measurement(self) -> None:
         code, out, err = self.run_command()

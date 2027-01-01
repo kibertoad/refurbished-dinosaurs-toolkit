@@ -1651,6 +1651,43 @@ def open_dpm_drive(drive: str) -> tuple[dpmmeasure.CheckedDrive, Clock]:
     return scsi.open_drive(drive), time.perf_counter_ns
 
 
+def _dpm_host_load(handle: dpmmeasure.CheckedDrive) -> float | None:
+    """Sample average system CPU use for five seconds on a physical Windows drive."""
+    import ctypes
+    from ctypes import wintypes
+
+    from .scsi import WindowsDrive
+
+    if not isinstance(handle, WindowsDrive):
+        return None
+    get_times = ctypes.WinDLL("kernel32", use_last_error=True).GetSystemTimes  # type: ignore[attr-defined]
+    get_times.argtypes = [ctypes.POINTER(wintypes.FILETIME)] * 3
+    get_times.restype = wintypes.BOOL
+    samples = []
+    for sample in range(2):
+        if sample:
+            time.sleep(5)
+        counters = [wintypes.FILETIME() for _ in range(3)]
+        if not get_times(*(ctypes.byref(counter) for counter in counters)):
+            return None
+        samples.append([counter.dwHighDateTime << 32 | counter.dwLowDateTime for counter in counters])
+    idle, kernel, user = (end - start for start, end in zip(*samples, strict=True))
+    total = kernel + user  # Windows includes idle time in the kernel counter.
+    return 100 * (total - idle) / total if total > 0 else None
+
+
+def _dpm_busy_reason(handle: dpmmeasure.CheckedDrive, settings: dpmmeasure.Settings, log: Log) -> str | None:
+    load = _dpm_host_load(handle)
+    if load is None or load < 50:
+        return None
+    reason = f"host CPU averaged {load:.0f}% over 5 seconds (limit 50%)"
+    if settings.force_host_load:
+        log(f"DPM: {reason}. Continuing because --dpm-force was given.")
+        return None
+    log(f"DPM: skipped because {reason}. Wait for the computer to be idle or use --dpm-force.")
+    return reason
+
+
 def measure_dpm(
     drive: str,
     disc: Disc,
@@ -1667,8 +1704,8 @@ def measure_dpm(
     its ``trigger`` and ``status``. ``measured``: the data was accepted, set on ``disc`` and kept
     in ``<name>.dpm.json`` beside the ``dump`` with the record (see ``dpmmeasure.measure`` for its
     fields). ``refused``: the checks rejected it, and the file keeps the record and its reason.
-    ``unavailable``: it could not run here. ``skipped``: ``never`` kept it from running although
-    redumper's analysis called for it. The copy goes on in every case.
+    ``unavailable``: it could not run here. ``skipped``: ``never`` or high host CPU use kept it from
+    running. The copy goes on in every case.
     """
     reason = trigger(analysis)
     if mode == "never" or (mode == "auto" and reason is None):
@@ -1692,6 +1729,9 @@ def measure_dpm(
         log(f"DPM: not measured: {error}")
         return {"trigger": cause, "status": "unavailable", "reason": str(error)}
     try:
+        busy = _dpm_busy_reason(handle, settings, log)
+        if busy:
+            return {"trigger": cause, "status": "skipped", "reason": busy}
         result = _time_reads(handle, clock, track, cause, settings, log)
     finally:
         _close(handle)
@@ -1888,6 +1928,9 @@ def measure_dpm_separately(
     handle, clock = open_dpm_drive(drive)
     try:
         check = check_same_disc(handle, disc, log)
+        busy = _dpm_busy_reason(handle, settings, log)
+        if busy:
+            return {"trigger": SEPARATE_TRIGGER, "status": "skipped", "reason": busy, "file": None}
         result = _time_reads(handle, clock, track, SEPARATE_TRIGGER, settings, log)
     finally:
         _close(handle)
