@@ -1697,6 +1697,10 @@ def _dpm_host_load(handle: dpmmeasure.CheckedDrive) -> float | None:
     return _dpm_cpu_percent(start, end) if end is not None else None
 
 
+DPM_RETRY_LOAD_LIMIT = 80
+DPM_RETRY_LOAD_WINDOW = 30
+
+
 def _dpm_progress_logger(handle: dpmmeasure.Drive, log: Log) -> Log:
     """Annotate existing measurement messages with CPU use since the last checkpoint."""
     previous = _dpm_cpu_times(handle)
@@ -1714,6 +1718,35 @@ def _dpm_progress_logger(handle: dpmmeasure.Drive, log: Log) -> Log:
         log(message)
 
     return report
+
+
+def _dpm_load_watch(handle: dpmmeasure.Drive) -> dpmmeasure.Stop:
+    """A ``stop`` for :func:`dpmmeasure.measure`: a reason once two consecutive windows of at least
+    ``DPM_RETRY_LOAD_WINDOW`` seconds average ``DPM_RETRY_LOAD_LIMIT`` percent CPU use or more."""
+    window_start = _dpm_cpu_times(handle)
+    window_time = time.monotonic()
+    busy_windows = 0
+
+    def check() -> str | None:
+        nonlocal window_start, window_time, busy_windows
+        current = _dpm_cpu_times(handle)
+        now = time.monotonic()
+        if current is None or window_start is None:
+            busy_windows = 0
+        elif now - window_time < DPM_RETRY_LOAD_WINDOW:
+            return None
+        else:
+            load = _dpm_cpu_percent(window_start, current)
+            busy_windows = busy_windows + 1 if load is not None and load >= DPM_RETRY_LOAD_LIMIT else 0
+        window_start, window_time = current, now
+        if busy_windows < 2:
+            return None
+        return (
+            f"host CPU averaged at least {DPM_RETRY_LOAD_LIMIT}% in two consecutive "
+            f"windows of at least {DPM_RETRY_LOAD_WINDOW} seconds"
+        )
+
+    return check
 
 
 def _dpm_load_gate(
@@ -1790,8 +1823,9 @@ def measure_dpm(
     in ``<name>.dpm.json`` beside the ``dump`` with the record (see ``dpmmeasure.measure`` for its
     fields). ``refused``: the checks rejected it, and the file keeps the record and its reason.
     ``unavailable``: it could not run here. ``skipped``: ``never``, or with ``auto`` a host CPU that
-    stayed busy, kept it from running. ``hostLoad`` is the CPU use sampled before it, where it was
-    sampled. The copy goes on in every case.
+    stayed busy, kept it from running, or host load stopped it and the host stayed too busy to
+    restart; no file is written. ``hostLoad`` is the CPU use sampled last before the measurement
+    or its restart, where it was sampled. The copy goes on in every case.
     """
     reason = trigger(analysis)
     if mode == "never" or (mode == "auto" and reason is None):
@@ -1818,9 +1852,11 @@ def measure_dpm(
         load, busy = _dpm_load_gate(handle, settings, log, always=mode == "always")
         if busy:
             return {"trigger": cause, "status": "skipped", "reason": busy, "hostLoad": load}
-        result = _time_reads(handle, clock, track, cause, settings, log)
+        result, load = _time_reads(handle, clock, track, cause, settings, load, log)
     finally:
         _close(handle)
+    if result.record["status"] == "skipped":
+        return {"trigger": cause, **result.record, "hostLoad": load}
     path = sidecar_path(dump)
     record = {"trigger": cause, **result.record, "hostLoad": load, "file": path.relative_to(output).as_posix()}
     _keep_measurement(path, result, record, log)
@@ -1830,13 +1866,49 @@ def measure_dpm(
 
 
 def _time_reads(
-    handle: dpmmeasure.Drive, clock: Clock, track: Track, cause: str, settings: dpmmeasure.Settings, log: Log
-) -> dpmmeasure.Result:
+    handle: dpmmeasure.CheckedDrive,
+    clock: Clock,
+    track: Track,
+    cause: str,
+    settings: dpmmeasure.Settings,
+    load: dict[str, object] | None,
+    log: Log,
+) -> tuple[dpmmeasure.Result, dict[str, object] | None]:
+    """Measure ``track``, restarting once after sustained host load when the settings ask for it.
+
+    ``load`` is the ``hostLoad`` sampled before. Returns the result and the ``hostLoad`` sampled
+    last, before the restart if there was one. The record has ``hostLoadRestarts`` when load stopped
+    an attempt. Its status is ``skipped``, with nothing to keep in a file, when the host was not
+    idle enough to restart, and ``refused`` when load stopped the second attempt too.
+    """
     log(
         f"DPM: {cause}. Timing reads of the data track (sectors {track.index1} to {track.end - 1}) at {settings.speed}x "
         f"in {settings.passes} passes, which takes several minutes. Leave the computer idle meanwhile."
     )
-    return dpmmeasure.measure(handle, clock, track.index1, track.end, settings, _dpm_progress_logger(handle, log))
+
+    def attempt() -> dpmmeasure.Result:
+        stop = _dpm_load_watch(handle) if settings.retry_on_host_load else None
+        return dpmmeasure.measure(
+            handle, clock, track.index1, track.end, settings, _dpm_progress_logger(handle, log), stop
+        )
+
+    result = attempt()
+    if not result.interrupted:
+        return result, load
+    stopped = result.record["reason"]
+    load, busy = _dpm_load_gate(handle, replace(settings, force_host_load=False), log)
+    if load is None:
+        busy = "host CPU use could not be sampled before restarting"
+        log(f"DPM: skipped because {busy}.")
+    if busy:
+        reason = f"the measurement was stopped because {stopped}, and not restarted because {busy}"
+        return dpmmeasure.Result(None, {"status": "skipped", "reason": reason, "hostLoadRestarts": 0}), load
+    log("DPM: restarting from calibration after host CPU load dropped.")
+    result = attempt()
+    result.record["hostLoadRestarts"] = 1
+    if result.interrupted:
+        result.record["reason"] = f"sustained host CPU load returned after the one allowed restart: {result.record['reason']}"
+    return result, load
 
 
 def _close(handle: object) -> None:
@@ -2017,9 +2089,11 @@ def measure_dpm_separately(
         load, busy = _dpm_load_gate(handle, settings, log)
         if busy:
             return {"trigger": SEPARATE_TRIGGER, "status": "skipped", "reason": busy, "hostLoad": load, "file": None}
-        result = _time_reads(handle, clock, track, SEPARATE_TRIGGER, settings, log)
+        result, load = _time_reads(handle, clock, track, SEPARATE_TRIGGER, settings, load, log)
     finally:
         _close(handle)
+    if result.record["status"] == "skipped":
+        return {"trigger": SEPARATE_TRIGGER, **result.record, "hostLoad": load, "file": None}
     record = {
         "trigger": SEPARATE_TRIGGER,
         **result.record,
